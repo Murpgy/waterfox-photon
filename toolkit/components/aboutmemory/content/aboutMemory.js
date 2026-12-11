@@ -474,9 +474,10 @@ window.onload = function () {
     "usage in other ways, e.g. by flushing various caches.";
   const DefragDesc =
     "Run the all-process memory minimization and then ask subsystems " +
-    "to release additional reclaimable memory. This cannot compact " +
-    "live allocations; use Restart GPU Process or restart the browser " +
-    "to release live process memory.";
+    "to release additional reclaimable memory, including closed-tab and " +
+    "closed-window undo data. This cannot compact live allocations; use " +
+    "Restart GPU Process or restart the browser to release live process " +
+    "memory.";
   const GPUDesc =
     "Restart the GPU process to release driver and texture memory. " +
     "Tabs stay open; WebGL and video playback may briefly reset.";
