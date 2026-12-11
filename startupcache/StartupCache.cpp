@@ -234,6 +234,8 @@ nsresult StartupCache::Init() {
   rv = mObserverService->AddObserver(mListener, "intl:app-locales-changed",
                                      false);
   NS_ENSURE_SUCCESS(rv, rv);
+  rv = mObserverService->AddObserver(mListener, "memory-defragment", false);
+  NS_ENSURE_SUCCESS(rv, rv);
 
   {
     MutexAutoLock lock(mTableLock);
@@ -668,6 +670,23 @@ void StartupCache::InvalidateCache(bool memoryOnly) {
   }
 }
 
+void StartupCache::ReleaseMemory() {
+  WaitOnPrefetch();
+  MutexAutoLock lock(mTableLock);
+
+  // Cached buffers may still be referenced by callers. In that case we cannot
+  // unmap the archive they point into, so leave the cache alone.
+  if (mCurTableReferenced) {
+    return;
+  }
+
+  mTable.clear();
+  mRequestedCount = 0;
+  mDirty = false;
+  mRegularWriteDone = false;
+  mCacheData.reset();
+}
+
 void StartupCache::CountAllowedInvalidation() { mAllowedInvalidationsCount++; }
 
 void StartupCache::MaybeKickOffInitialWrite() {
@@ -832,6 +851,8 @@ nsresult StartupCacheListener::Observe(nsISupports* subject, const char* topic,
     // should be a relatively rare event, but a user could do it an arbitrary
     // number of times.
     sc->CountAllowedInvalidation();
+  } else if (strcmp(topic, "memory-defragment") == 0) {
+    sc->ReleaseMemory();
   }
   return NS_OK;
 }

@@ -269,6 +269,7 @@ ScriptPreloader::ScriptPreloader(AutoMemMap* cacheData)
 
   obs->AddObserver(this, XPCOM_SHUTDOWN_TOPIC, false);
   obs->AddObserver(this, CACHE_INVALIDATE_TOPIC, false);
+  obs->AddObserver(this, "memory-defragment", false);
 }
 
 ScriptPreloader::~ScriptPreloader() { Cleanup(); }
@@ -276,6 +277,19 @@ ScriptPreloader::~ScriptPreloader() { Cleanup(); }
 void ScriptPreloader::Cleanup() {
   mScripts.Clear();
   UnregisterWeakMemoryReporter(this);
+}
+
+void ScriptPreloader::ReleaseMemory() {
+  AssertIsOnMainThread();
+
+  // mScripts is read by the save thread until the cache write completes, and
+  // clearing it before then would corrupt the cache write. After startup it is
+  // only an optimization: scripts can be decoded again from local sources.
+  if (!mSaveComplete || mSaveThread || !mDecodingScripts.isEmpty()) {
+    return;
+  }
+
+  mScripts.Clear();
 }
 
 void ScriptPreloader::StartCacheWriteIfReady() {
@@ -410,6 +424,8 @@ nsresult ScriptPreloader::Observe(nsISupports* subject, const char* topic,
     FinishPendingParses(mal);
   } else if (!strcmp(topic, CACHE_INVALIDATE_TOPIC)) {
     InvalidateCache();
+  } else if (!strcmp(topic, "memory-defragment")) {
+    ReleaseMemory();
   }
 
   return NS_OK;

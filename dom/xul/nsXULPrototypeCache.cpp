@@ -66,6 +66,7 @@ nsXULPrototypeCache* nsXULPrototypeCache::GetInstance() {
       obsSvc->AddObserver(p, "chrome-flush-caches", false);
       obsSvc->AddObserver(p, NS_XPCOM_SHUTDOWN_OBSERVER_ID, false);
       obsSvc->AddObserver(p, "startupcache-invalidate", false);
+      obsSvc->AddObserver(p, "memory-defragment", false);
     }
   }
   return sInstance;
@@ -77,7 +78,8 @@ NS_IMETHODIMP
 nsXULPrototypeCache::Observe(nsISupports* aSubject, const char* aTopic,
                              const char16_t* aData) {
   if (!strcmp(aTopic, "chrome-flush-caches") ||
-      !strcmp(aTopic, NS_XPCOM_SHUTDOWN_OBSERVER_ID)) {
+      !strcmp(aTopic, NS_XPCOM_SHUTDOWN_OBSERVER_ID) ||
+      !strcmp(aTopic, "memory-defragment")) {
     Flush();
   } else if (!strcmp(aTopic, "startupcache-invalidate")) {
     AbortCaching();

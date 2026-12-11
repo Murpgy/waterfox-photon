@@ -395,6 +395,7 @@ class ScriptPreloader : public nsIObserver,
   explicit ScriptPreloader(AutoMemMap* cacheData);
 
   void Cleanup();
+  void ReleaseMemory();
 
   void FinishPendingParses(MonitorAutoLock& aMal);
   void InvalidateCache() MOZ_REQUIRES(sMainThreadCapability);

@@ -165,6 +165,10 @@ class StartupCache : public nsIMemoryReporter {
   // Removes the cache file.
   void InvalidateCache(bool memoryOnly = false);
 
+  // Releases the in-memory cache while keeping the on-disk cache intact.
+  // The next startup can rebuild or reload it from local files.
+  void ReleaseMemory();
+
   // If some event knowingly re-generates the startup cache (like live language
   // switching) count these events in order to allow them.
   void CountAllowedInvalidation();
