@@ -228,7 +228,7 @@ const SessionWriterInternal = {
         }
       }
       const result = await promise;
-      this._jsonLengthHint = result.jsonLength;
+      this._jsonLengthHint = result.jsonLength ?? this._jsonLengthHint;
       return result;
     };
 
