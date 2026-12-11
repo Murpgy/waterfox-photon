@@ -263,7 +263,15 @@ var SessionHistoryInternal = {
 
     if (shEntry.stateData != null) {
       let stateData = shEntry.stateData;
-      entry.structuredCloneState = stateData.getDataAsBase64();
+      // Don't retain a base64 copy of the state for the tab's lifetime. The
+      // getter materializes it only when the state is read or serialized.
+      Object.defineProperty(entry, "structuredCloneState", {
+        configurable: true,
+        enumerable: true,
+        get() {
+          return stateData.getDataAsBase64();
+        },
+      });
       entry.structuredCloneVersion = stateData.formatVersion;
     }
 

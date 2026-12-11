@@ -1803,7 +1803,10 @@ var SessionStoreInternal = {
         return true;
       }
       OnHistoryReplaceEntry() {
-        this.collectFrom(-1);
+        // A replaceState only changes the current entry. Collect from the
+        // preceding index so the cache update starts at the replaced entry.
+        const index = browsingContext.sessionHistory?.index ?? -1;
+        this.collectFrom(index > 0 ? index - 1 : -1);
       }
     }
 
@@ -2446,6 +2449,7 @@ var SessionStoreInternal = {
       let restoreID = WINDOW_RESTORE_IDS.get(aWindow);
       this._windows[aWindow.__SSi] =
         this._statesToRestore[restoreID].windows[0];
+      this._trimClosedGroups(this._windows[aWindow.__SSi]);
       delete this._statesToRestore[restoreID];
       WINDOW_RESTORE_IDS.delete(aWindow);
     }
@@ -3270,6 +3274,7 @@ var SessionStoreInternal = {
             );
             this._closedObjectsChanged = true;
           }
+          this._trimClosedGroups(this._windows[ix]);
         }
         break;
       case "sessionstore.max_windows_undo":
@@ -3411,7 +3416,44 @@ var SessionStoreInternal = {
     this._windows[win.__SSi]._lastClosedTabGroupCount =
       tabGroupState.tabs.length;
     closedGroups.unshift(tabGroupState);
+    this._trimClosedGroups(this._windows[win.__SSi]);
     this._closedObjectsChanged = true;
+  },
+
+  /**
+   * Bound the number of retained closed tab groups. Groups are removed
+   * whole, newest first, so the most recent group is never split.
+   *
+   * @param {object} winData
+   */
+  _trimClosedGroups(winData) {
+    const groups = winData?.closedGroups;
+    if (!groups?.length) {
+      return;
+    }
+
+    const maxGroups = Math.max(1, this._max_tabs_undo);
+    const maxTabs = Math.max(1, this._max_tabs_undo * 10);
+    let totalTabs = groups.reduce(
+      (sum, group) => sum + (group.tabs?.length || 0),
+      0
+    );
+
+    while (
+      groups.length > 1 &&
+      (groups.length > maxGroups || totalTabs > maxTabs)
+    ) {
+      // `unshift` puts the newest group first, so the oldest group is last.
+      const removed = groups.pop();
+      totalTabs -= removed.tabs?.length || 0;
+      const removedIds = new Set((removed.tabs || []).map(tab => tab.closedId));
+      if (removedIds.size) {
+        this._lastClosedActions = this._lastClosedActions.filter(
+          action => !removedIds.has(action.closedId)
+        );
+      }
+      this._closedObjectsChanged = true;
+    }
   },
 
   /**

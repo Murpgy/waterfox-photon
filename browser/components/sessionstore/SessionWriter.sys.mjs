@@ -53,6 +53,52 @@ function lockIOWithMutex() {
 }
 
 /**
+ * Temporarily cap the number of back/forward history entries on every tab in
+ * the state object. Returns a function that restores the original arrays.
+ *
+ * `IOUtils.writeJSON` stringifies synchronously, so callers can restore the
+ * live state as soon as the write promise has been created.
+ */
+function sliceHistory(state, maxBack, maxForward) {
+  const restores = [];
+
+  const sliceTabs = tabs => {
+    for (const tab of tabs || []) {
+      if (!Array.isArray(tab.entries) || typeof tab.index !== "number") {
+        continue;
+      }
+
+      const lower = maxBack > -1 ? Math.max(0, tab.index - maxBack - 1) : 0;
+      const upper =
+        maxForward > -1
+          ? Math.min(tab.entries.length, tab.index + maxForward)
+          : tab.entries.length;
+
+      if (lower === 0 && upper === tab.entries.length) {
+        continue;
+      }
+
+      restores.push([tab, tab.entries, tab.index]);
+      tab.entries = tab.entries.slice(lower, upper);
+      tab.index -= lower;
+    }
+  };
+
+  // Only slice open windows, matching the historical final-write behavior.
+  // Closed windows, saved groups and deferred sessions keep their full state.
+  for (const win of state.windows || []) {
+    sliceTabs(win.tabs);
+  }
+
+  return () => {
+    for (const [tab, entries, index] of restores) {
+      tab.entries = entries;
+      tab.index = index;
+    }
+  };
+}
+
+/**
  * Interface dedicated to handling I/O for Session Store.
  */
 export const SessionWriter = {
@@ -87,6 +133,9 @@ export const SessionWriter = {
 const SessionWriterInternal = {
   // Path to the files used by the SessionWriter
   Paths: null,
+
+  // Length of the last stringified state, reused as a pre-allocation hint.
+  _jsonLengthHint: 0,
 
   /**
    * The current state of the session file, as one of the following strings:
@@ -158,25 +207,30 @@ const SessionWriterInternal = {
     let exn;
     let telemetry = {};
 
-    // Cap the number of backward and forward shistory entries on shutdown.
-    if (options.isFinalWrite) {
-      for (let window of state.windows) {
-        for (let tab of window.tabs) {
-          let lower = 0;
-          let upper = tab.entries.length;
-
-          if (this.maxSerializeBack > -1) {
-            lower = Math.max(lower, tab.index - this.maxSerializeBack - 1);
-          }
-          if (this.maxSerializeForward > -1) {
-            upper = Math.min(upper, tab.index + this.maxSerializeForward);
-          }
-
-          tab.entries = tab.entries.slice(lower, upper);
-          tab.index -= lower;
+    const writeState = async (path, writeOptions) => {
+      const restore = sliceHistory(
+        state,
+        this.maxSerializeBack,
+        this.maxSerializeForward
+      );
+      let promise;
+      try {
+        promise = IOUtils.writeJSON(path, state, {
+          ...writeOptions,
+          lengthHint: this._jsonLengthHint,
+        });
+      } finally {
+        // Recovery writes operate on the live state object. The stringify is
+        // synchronous, so restore the full history immediately. The final
+        // write historically leaves the trimmed state in place.
+        if (!options.isFinalWrite) {
+          restore();
         }
       }
-    }
+      const result = await promise;
+      this._jsonLengthHint = result.jsonLength;
+      return result;
+    };
 
     try {
       if (this.state == STATE_CLEAN || this.state == STATE_EMPTY) {
@@ -210,7 +264,7 @@ const SessionWriterInternal = {
         // originally present and valid, it has been moved to
         // $Paths.cleanBackup a long time ago. We can therefore write
         // with the guarantees that we erase no important data.
-        await IOUtils.writeJSON(this.Paths.clean, state, {
+        await writeState(this.Paths.clean, {
           tmpPath: this.Paths.clean + ".tmp",
           compress: true,
         });
@@ -222,7 +276,7 @@ const SessionWriterInternal = {
         // way, $Paths.recovery is good. We can move $Path.backup to
         // $Path.recoveryBackup without erasing a good file with a bad
         // file.
-        await IOUtils.writeJSON(this.Paths.recovery, state, {
+        await writeState(this.Paths.recovery, {
           tmpPath: this.Paths.recovery + ".tmp",
           backupFile: this.Paths.recoveryBackup,
           compress: true,
@@ -232,7 +286,7 @@ const SessionWriterInternal = {
         // In other cases, either $Path.recovery is not necessary, or
         // it doesn't exist or it has been corrupted. Regardless,
         // don't backup $Path.recovery.
-        await IOUtils.writeJSON(this.Paths.recovery, state, {
+        await writeState(this.Paths.recovery, {
           tmpPath: this.Paths.recovery + ".tmp",
           compress: true,
         });
