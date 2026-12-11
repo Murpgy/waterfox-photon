@@ -834,14 +834,16 @@ void AsyncImagePipelineManager::SweepDestroyedPipelines() {
   AutoTArray<wr::PipelineId, 8> destroyed;
   for (auto iter = mPipelineTexturesHolders.Iter(); !iter.Done();
        iter.Next()) {
-    auto* holder = iter.Data();
+    auto& holder = iter.Data();
     if (!holder->mWrBridge && holder->mDestroyedEpoch.isSome()) {
       destroyed.AppendElement(wr::AsPipelineId(iter.Key()));
     }
   }
 
+  const uint64_t lastCompletedFrameId = mLastCompletedFrameId;
   for (const auto& pipelineId : destroyed) {
-    ProcessPipelineRemoved(pipelineId, mLastCompletedFrameId);
+    ProcessPipelineRemoved(pipelineId,
+                           wr::RenderedFrameId(lastCompletedFrameId));
   }
 }
 
