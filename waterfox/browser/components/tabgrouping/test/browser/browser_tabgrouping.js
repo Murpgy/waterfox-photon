@@ -58,6 +58,20 @@ add_task(async function test_disabled_pref_leaves_tabs_alone() {
   await SpecialPowers.popPrefEnv();
 });
 
+add_task(function test_window_close_clears_tab_history() {
+  const fakeWindow = { docShell: { outerWindowID: 123456 } };
+  TabGrouping._activeHistory.set(123456, [{}]);
+  TabGrouping._lastActiveTab = { documentGlobal: fakeWindow };
+
+  TabGrouping.onWindowClosed(fakeWindow);
+
+  ok(
+    !TabGrouping._activeHistory.has(123456),
+    "The closed window is removed from the tab history"
+  );
+  is(TabGrouping._lastActiveTab, null, "The retained active tab is cleared");
+});
+
 add_task(async function test_ungrouped_source_leaves_tabs_alone() {
   const plain = BrowserTestUtils.addTab(gBrowser, "about:blank");
   await BrowserTestUtils.switchTab(gBrowser, plain);

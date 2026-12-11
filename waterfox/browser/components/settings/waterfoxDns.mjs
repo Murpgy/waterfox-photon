@@ -598,4 +598,13 @@ for (let [id, pref] of [
 for (let pref of DOH_GROUP_BLURB_PREFS) {
   Services.prefs.addObserver(pref, onDohGroupBlurbPrefChange);
 }
+globalThis.addEventListener?.(
+  "pagehide",
+  () => {
+    for (let pref of DOH_GROUP_BLURB_PREFS) {
+      Services.prefs.removeObserver(pref, onDohGroupBlurbPrefChange);
+    }
+  },
+  { once: true }
+);
 updateDohGroupBlurbs();

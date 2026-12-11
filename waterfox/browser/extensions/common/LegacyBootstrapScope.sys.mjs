@@ -241,8 +241,8 @@ export class LegacyBootstrapScriptScope {
   }
 
   destroy() {
+    ExtensionSupport.loadedBootstrapExtensions.delete(this.id);
     if (!this.started) {
-      ExtensionSupport.loadedBootstrapExtensions.delete(this.id);
       this._destroySandbox();
     }
   }

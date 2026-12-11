@@ -121,12 +121,28 @@ export const TabGrouping = {
       event => this._onKeyDown(win, state, event),
       true
     );
+    win.addEventListener("unload", () => this.onWindowClosed(win), {
+      once: true,
+    });
 
     this._onTabActivated(win.gBrowser.selectedTab);
   },
 
+  onWindowClosed(win) {
+    let windowId;
+    try {
+      windowId = win.docShell?.outerWindowID;
+    } catch (_e) {}
+    if (windowId !== undefined) {
+      this._activeHistory.delete(windowId);
+    }
+    if (this._lastActiveTab?.documentGlobal === win) {
+      this._lastActiveTab = null;
+    }
+  },
+
   _onTabActivated(tab) {
-    if (!tab?.documentGlobal) {
+    if (!this.enabled || !tab?.documentGlobal) {
       return;
     }
     const windowId = tab.documentGlobal.docShell.outerWindowID;
