@@ -3380,6 +3380,20 @@ already_AddRefed<MediaRawData> TrackBuffersManager::GetSample(
                      trackData.mNextGetSampleIndex.ref() < track.Length());
   const RefPtr<MediaRawData>& sample =
       track[trackData.mNextGetSampleIndex.ref()];
+  const bool wasSpilled = sample->IsSpilled();
+  if (!LoadSpilledSample(sample)) {
+    aResult = MediaResult(NS_ERROR_OUT_OF_MEMORY, __func__);
+    return nullptr;
+  }
+  if (wasSpilled) {
+    const uint32_t size =
+        static_cast<uint32_t>(sample->ComputedSizeOfIncludingThis());
+    trackData.mSizeBuffer += size;
+    mSizeSourceBuffer += size;
+    if (mSizeSourceBuffer >= EvictionThreshold()) {
+      mBufferFull = true;
+    }
+  }
   RefPtr<MediaRawData> p = sample->Clone();
   if (!p) {
     // OOM
