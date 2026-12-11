@@ -39,6 +39,8 @@ namespace dom {
 
 class TimeRanges;
 
+class SourceBufferMemoryPressureObserver;
+
 class SourceBuffer final : public DOMEventTargetHelper,
                            public DecoderDoctorLifeLogger<SourceBuffer> {
  public:
@@ -113,6 +115,8 @@ class SourceBuffer final : public DOMEventTargetHelper,
   void Detach();
   bool IsAttached() const { return mMediaSource != nullptr; }
 
+  void OnMemoryPressure(const char16_t* aData);
+
   void SetEnded(const Optional<MediaSourceEndOfStreamError>& aError);
 
   media::TimeIntervals GetBufferedIntervals();
@@ -176,6 +180,7 @@ class SourceBuffer final : public DOMEventTargetHelper,
   const RefPtr<AbstractThread> mAbstractMainThread;
 
   RefPtr<TrackBuffersManager> mTrackBuffersManager;
+  RefPtr<SourceBufferMemoryPressureObserver> mMemoryPressureObserver;
   SourceBufferAttributes mCurrentAttributes;
 
   bool mUpdating;

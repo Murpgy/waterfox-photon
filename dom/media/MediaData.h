@@ -714,6 +714,8 @@ class MediaRawDataWriter {
   // Set size of buffer, allocating memory as required.
   // If memory is allocated, additional buffer area is filled with 0.
   [[nodiscard]] bool SetSize(size_t aSize);
+  [[nodiscard]] bool SetAlphaSize(size_t aSize);
+  uint8_t* AlphaData();
   // Add aData at the beginning of buffer.
   [[nodiscard]] bool Prepend(const uint8_t* aData, size_t aSize);
   [[nodiscard]] bool Append(const uint8_t* aData, size_t aSize);
@@ -753,6 +755,22 @@ class MediaRawData final : public MediaData {
     return sizeof(*this) + mBuffer.ComputedSizeOfExcludingThis() +
            mAlphaBuffer.ComputedSizeOfExcludingThis();
   }
+
+  bool IsSpilled() const { return mSpillOffset.isSome(); }
+  uint64_t SpillOffset() const { return mSpillOffset.value(); }
+  uint32_t SpillSize() const { return mSpillSize; }
+  uint32_t SpillAlphaSize() const { return mSpillAlphaSize; }
+  void SetSpillInfo(uint64_t aOffset, uint32_t aSize, uint32_t aAlphaSize) {
+    mSpillOffset = Some(aOffset);
+    mSpillSize = aSize;
+    mSpillAlphaSize = aAlphaSize;
+  }
+  void ClearSpillInfo() {
+    mSpillOffset.reset();
+    mSpillSize = 0;
+    mSpillAlphaSize = 0;
+  }
+  void ClearData();
   // Access the buffer as a Span.
   operator Span<const uint8_t>() const { return Span{Data(), Size()}; }
 
@@ -802,6 +820,9 @@ class MediaRawData final : public MediaData {
   AlignedByteBuffer mBuffer;
   AlignedByteBuffer mAlphaBuffer;
   CryptoSample mCryptoInternal;
+  Maybe<uint64_t> mSpillOffset;
+  uint32_t mSpillSize = 0;
+  uint32_t mSpillAlphaSize = 0;
 };
 
 // MediaByteBuffer is a ref counted infallible TArray.

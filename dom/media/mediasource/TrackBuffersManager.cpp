@@ -4,6 +4,8 @@
 
 #include "TrackBuffersManager.h"
 
+#include <climits>
+
 #include "ContainerParser.h"
 #include "MP4Demuxer.h"
 #include "MediaInfo.h"
@@ -18,7 +20,10 @@
 #include "mozilla/ProfilerLabels.h"
 #include "mozilla/ProfilerMarkers.h"
 #include "mozilla/StaticPrefs_media.h"
+#include "nsDirectoryServiceDefs.h"
+#include "nsIFile.h"
 #include "nsMimeTypes.h"
+#include "prio.h"
 
 extern mozilla::LogModule* GetMediaSourceLog();
 
@@ -51,6 +56,34 @@ using AppendBufferResult = SourceBufferTask::AppendBufferResult;
 using AppendState = SourceBufferAttributes::AppendState;
 
 static Atomic<uint32_t> sStreamSourceID(0u);
+
+static bool WriteAll(PRFileDesc* aFD, const uint8_t* aData, size_t aSize) {
+  size_t written = 0;
+  while (written < aSize) {
+    const int32_t chunk = static_cast<int32_t>(
+        std::min<size_t>(aSize - written, INT32_MAX));
+    const int32_t result = PR_Write(aFD, aData + written, chunk);
+    if (result <= 0) {
+      return false;
+    }
+    written += static_cast<size_t>(result);
+  }
+  return true;
+}
+
+static bool ReadAll(PRFileDesc* aFD, uint8_t* aData, size_t aSize) {
+  size_t read = 0;
+  while (read < aSize) {
+    const int32_t chunk = static_cast<int32_t>(
+        std::min<size_t>(aSize - read, INT32_MAX));
+    const int32_t result = PR_Read(aFD, aData + read, chunk);
+    if (result <= 0) {
+      return false;
+    }
+    read += static_cast<size_t>(result);
+  }
+  return true;
+}
 
 class DispatchKeyNeededEvent : public Runnable {
  public:
@@ -103,9 +136,35 @@ TrackBuffersManager::TrackBuffersManager(MediaSourceDecoder* aParentDecoder,
       mTaskQueueCapability(Some(EventTargetCapability{mTaskQueue.get()})) {
   MOZ_ASSERT(NS_IsMainThread(), "Must be instanciated on the main thread");
   DDLINKCHILD("parser", mParser.get());
+
+  mSpillLimit = static_cast<uint64_t>(
+                    Preferences::GetUint("media.mediasource.spill_cache_max_mb",
+                                         512)) *
+                1024 * 1024;
+
+  nsCOMPtr<nsIFile> dir;
+  if (mSpillLimit &&
+      NS_SUCCEEDED(
+          NS_GetSpecialDirectory(NS_APP_USER_PROFILE_50_DIR,
+                                 getter_AddRefs(dir)))) {
+    dir->AppendNative("mse-spill"_ns);
+    nsresult rv = dir->Create(nsIFile::DIRECTORY_TYPE, 0700);
+    if (NS_SUCCEEDED(rv) || rv == NS_ERROR_FILE_ALREADY_EXISTS) {
+      dir->AppendNative("trackbuffer"_ns);
+      if (NS_SUCCEEDED(dir->CreateUnique(nsIFile::NORMAL_FILE_TYPE, 0600))) {
+        mSpillFile = dir.forget();
+      }
+    }
+  }
 }
 
-TrackBuffersManager::~TrackBuffersManager() { ShutdownDemuxers(); }
+TrackBuffersManager::~TrackBuffersManager() {
+  ShutdownDemuxers();
+  CloseSpillFile();
+  if (mSpillFile) {
+    mSpillFile->Remove(false);
+  }
+}
 
 RefPtr<TrackBuffersManager::AppendPromise> TrackBuffersManager::AppendData(
     already_AddRefed<MediaByteBuffer> aData,
@@ -721,6 +780,145 @@ void TrackBuffersManager::DoEvictData(const TimeUnit& aPlaybackTime,
               mSizeSourceBuffer - finalSize - toEvict);
     CodedFrameRemoval(TimeInterval(buffer[evictedFramesStartIndex]->mTime,
                                    TimeUnit::FromInfinity()));
+  }
+}
+
+void TrackBuffersManager::SpillData(const TimeUnit& aPlaybackTime,
+                                    int64_t aTargetBytes) {
+  MOZ_ASSERT(NS_IsMainThread());
+  RefPtr<TaskQueue> taskQueue = GetTaskQueueSafe();
+  if (!taskQueue || aTargetBytes <= 0 || mSpillLimit == 0) {
+    return;
+  }
+  taskQueue->Dispatch(NewRunnableMethod<TimeUnit, int64_t>(
+      "TrackBuffersManager::DoSpillData", this,
+      &TrackBuffersManager::DoSpillData, aPlaybackTime, aTargetBytes));
+}
+
+bool TrackBuffersManager::EnsureSpillFile() {
+  mTaskQueueCapability->AssertOnCurrentThread();
+  if (mSpillFD) {
+    return true;
+  }
+  if (!mSpillFile || !mSpillLimit) {
+    return false;
+  }
+  nsAutoCString path;
+  if (NS_FAILED(mSpillFile->GetNativePath(path))) {
+    return false;
+  }
+  mSpillFD = PR_Open(path.get(), PR_RDWR | PR_CREATE | PR_TRUNCATE, 0600);
+  return !!mSpillFD;
+}
+
+void TrackBuffersManager::CloseSpillFile() {
+  if (mSpillFD) {
+    PR_Close(mSpillFD);
+    mSpillFD = nullptr;
+  }
+}
+
+bool TrackBuffersManager::SpillSample(MediaRawData* aSample) {
+  mTaskQueueCapability->AssertOnCurrentThread();
+  if (!aSample || !aSample->Data() || aSample->IsSpilled() ||
+      !EnsureSpillFile()) {
+    return false;
+  }
+
+  const uint32_t size = static_cast<uint32_t>(aSample->Size());
+  const uint32_t alphaSize = static_cast<uint32_t>(aSample->AlphaSize());
+  if (mSpillNextOffset + size + alphaSize > mSpillLimit) {
+    return false;
+  }
+  if (PR_Seek64(mSpillFD, mSpillNextOffset, PR_SEEK_SET) < 0 ||
+      !WriteAll(mSpillFD, aSample->Data(), size) ||
+      !WriteAll(mSpillFD, aSample->AlphaData(), alphaSize)) {
+    return false;
+  }
+
+  aSample->SetSpillInfo(mSpillNextOffset, size, alphaSize);
+  aSample->ClearData();
+  mSpillNextOffset += size + alphaSize;
+  return true;
+}
+
+bool TrackBuffersManager::LoadSpilledSample(MediaRawData* aSample) {
+  mTaskQueueCapability->AssertOnCurrentThread();
+  if (!aSample || !aSample->IsSpilled()) {
+    return true;
+  }
+  if (!mSpillFD ||
+      PR_Seek64(mSpillFD, aSample->SpillOffset(), PR_SEEK_SET) < 0) {
+    return false;
+  }
+
+  auto writer = aSample->CreateWriter();
+  if (!writer->SetSize(aSample->SpillSize()) ||
+      !writer->SetAlphaSize(aSample->SpillAlphaSize())) {
+    return false;
+  }
+  if (!ReadAll(mSpillFD, writer->Data(), aSample->SpillSize()) ||
+      !ReadAll(mSpillFD, writer->AlphaData(), aSample->SpillAlphaSize())) {
+    return false;
+  }
+  aSample->ClearSpillInfo();
+  return true;
+}
+
+void TrackBuffersManager::DoSpillData(const TimeUnit& aPlaybackTime,
+                                      int64_t aTargetBytes) {
+  mTaskQueueCapability->AssertOnCurrentThread();
+  if (aTargetBytes <= 0 || !EnsureSpillFile() ||
+      mSpillNextOffset >= mSpillLimit) {
+    return;
+  }
+
+  const int64_t target = std::min<int64_t>(
+      aTargetBytes, static_cast<int64_t>(mSpillLimit - mSpillNextOffset));
+  if (target <= 0) {
+    return;
+  }
+
+  // Keep the samples immediately around the playback head in memory. Older and
+  // farther-future samples can be loaded back from the spill file on demand.
+  const TimeUnit keepStart =
+      aPlaybackTime > TimeUnit::FromSeconds(30)
+          ? aPlaybackTime - TimeUnit::FromSeconds(30)
+          : TimeUnit();
+  const TimeUnit keepEnd = aPlaybackTime + TimeUnit::FromSeconds(120);
+
+  int64_t spilled = 0;
+  for (TrackData* track : GetTracksList()) {
+    if (track->mBuffers.IsEmpty()) {
+      continue;
+    }
+    TrackBuffer& buffer = track->GetTrackBuffer();
+    for (const RefPtr<MediaRawData>& sample : buffer) {
+      if (spilled >= target) {
+        break;
+      }
+      if (!sample->Data() || sample->IsSpilled() ||
+          (sample->GetEndTime() >= keepStart &&
+           sample->mTime <= keepEnd)) {
+        continue;
+      }
+      const uint32_t sampleSize =
+          static_cast<uint32_t>(sample->ComputedSizeOfIncludingThis());
+      if (!SpillSample(sample)) {
+        break;
+      }
+      track->mSizeBuffer -= sampleSize;
+      spilled += sampleSize;
+    }
+    ResetEvictionIndex(*track);
+  }
+
+  if (spilled) {
+    mSizeSourceBuffer = mVideoTracks.mSizeBuffer + mAudioTracks.mSizeBuffer;
+    if (mBufferFull && mSizeSourceBuffer < EvictionThreshold()) {
+      mBufferFull = false;
+    }
+    MSE_DEBUG("Spilled %" PRId64 " bytes to local media cache", spilled);
   }
 }
 
@@ -3124,6 +3322,21 @@ already_AddRefed<MediaRawData> TrackBuffersManager::GetSample(
         trackData.mNextSampleTimecode, trackData.mNextSampleTime, aFuzz);
     if (!sample) {
       return nullptr;
+    }
+
+    const bool wasSpilled = sample->IsSpilled();
+    if (!LoadSpilledSample(const_cast<MediaRawData*>(sample))) {
+      aResult = MediaResult(NS_ERROR_OUT_OF_MEMORY, __func__);
+      return nullptr;
+    }
+    if (wasSpilled) {
+      const uint32_t size =
+          static_cast<uint32_t>(sample->ComputedSizeOfIncludingThis());
+      trackData.mSizeBuffer += size;
+      mSizeSourceBuffer += size;
+      if (mSizeSourceBuffer >= EvictionThreshold()) {
+        mBufferFull = true;
+      }
     }
 
     RefPtr<MediaRawData> p = sample->Clone();

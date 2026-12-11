@@ -792,6 +792,19 @@ bool MediaRawDataWriter::SetSize(size_t aSize) {
   return mTarget->mBuffer.SetLength(aSize);
 }
 
+bool MediaRawDataWriter::SetAlphaSize(size_t aSize) {
+  return mTarget->mAlphaBuffer.SetLength(aSize);
+}
+
+uint8_t* MediaRawDataWriter::AlphaData() {
+  return mTarget->mAlphaBuffer.Data();
+}
+
+void MediaRawData::ClearData() {
+  mBuffer = AlignedByteBuffer();
+  mAlphaBuffer = AlignedByteBuffer();
+}
+
 bool MediaRawDataWriter::Prepend(const uint8_t* aData, size_t aSize) {
   return mTarget->mBuffer.Prepend(aData, aSize);
 }

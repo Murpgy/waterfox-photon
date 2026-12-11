@@ -8,18 +8,22 @@
 
 #include "AsyncEventRunner.h"
 #include "MediaData.h"
+#include "MediaSourceDecoder.h"
 #include "MediaSourceDemuxer.h"
 #include "MediaSourceUtils.h"
 #include "TimeUnits.h"
 #include "mozilla/ErrorResult.h"
 #include "mozilla/FloatingPoint.h"
 #include "mozilla/Logging.h"
+#include "mozilla/Preferences.h"
+#include "mozilla/Services.h"
 #include "mozilla/dom/Document.h"
 #include "mozilla/dom/MediaSourceBinding.h"
 #include "mozilla/dom/TimeRanges.h"
 #include "mozilla/dom/TypedArray.h"
 #include "nsError.h"
 #include "nsGlobalWindowInner.h"
+#include "nsIObserverService.h"
 #include "nsIRunnable.h"
 #include "nsThreadUtils.h"
 
@@ -46,6 +50,38 @@ using media::TimeUnit;
 using AppendState = SourceBufferAttributes::AppendState;
 
 namespace dom {
+
+class SourceBufferMemoryPressureObserver final : public nsIObserver {
+ public:
+  NS_DECL_ISUPPORTS
+
+  explicit SourceBufferMemoryPressureObserver(SourceBuffer* aSourceBuffer)
+      : mSourceBuffer(aSourceBuffer) {}
+
+  NS_IMETHOD Observe(nsISupports*, const char* aTopic,
+                     const char16_t* aData) override {
+    if (mSourceBuffer) {
+      mSourceBuffer->OnMemoryPressure(aData);
+    }
+    return NS_OK;
+  }
+
+  void Unregister() {
+    nsCOMPtr<nsIObserverService> obs = services::GetObserverService();
+    if (obs) {
+      obs->RemoveObserver(this, "memory-pressure");
+    }
+    mSourceBuffer = nullptr;
+  }
+
+ protected:
+  ~SourceBufferMemoryPressureObserver() = default;
+
+ private:
+  SourceBuffer* mSourceBuffer;
+};
+
+NS_IMPL_ISUPPORTS(SourceBufferMemoryPressureObserver, nsIObserver)
 
 void SourceBuffer::SetMode(SourceBufferAppendMode aMode, ErrorResult& aRv) {
   MOZ_ASSERT(NS_IsMainThread());
@@ -440,12 +476,38 @@ void SourceBuffer::ChangeType(const nsAString& aType, ErrorResult& aRv) {
   mTrackBuffersManager->ChangeType(mType);
 }
 
+void SourceBuffer::OnMemoryPressure(const char16_t* aData) {
+  MOZ_ASSERT(NS_IsMainThread());
+  if (!mTrackBuffersManager || !mMediaSource || mUpdating ||
+      !Preferences::GetBool("media.mediasource.memory_pressure_spill", true)) {
+    return;
+  }
+  if (aData &&
+      nsDependentString(aData).EqualsLiteral("low-memory-ongoing")) {
+    return;
+  }
+  MediaSourceDecoder* decoder = mMediaSource->GetDecoder();
+  if (!decoder) {
+    return;
+  }
+  const int64_t size = mTrackBuffersManager->GetSize();
+  if (size < 32 * 1024 * 1024) {
+    return;
+  }
+  mTrackBuffersManager->SpillData(
+      TimeUnit::FromSeconds(decoder->GetCurrentTime()), size / 2);
+}
+
 void SourceBuffer::Detach() {
   MOZ_ASSERT(NS_IsMainThread());
   MSE_DEBUG("Detach");
   if (!mMediaSource) {
     MSE_DEBUG("Already detached");
     return;
+  }
+  if (mMemoryPressureObserver) {
+    mMemoryPressureObserver->Unregister();
+    mMemoryPressureObserver = nullptr;
   }
   AbortBufferAppend();
   if (mTrackBuffersManager) {
@@ -482,6 +544,11 @@ SourceBuffer::SourceBuffer(MediaSource* aMediaSource,
       new TrackBuffersManager(aMediaSource->GetDecoder(), aType);
   DDLINKCHILD("track buffers manager", mTrackBuffersManager.get());
 
+  if (nsCOMPtr<nsIObserverService> obs = services::GetObserverService()) {
+    mMemoryPressureObserver = new SourceBufferMemoryPressureObserver(this);
+    obs->AddObserver(mMemoryPressureObserver, "memory-pressure", true);
+  }
+
   MSE_DEBUG("Create mTrackBuffersManager=%p", mTrackBuffersManager.get());
 
   ErrorResult dummy;
@@ -497,6 +564,10 @@ SourceBuffer::SourceBuffer(MediaSource* aMediaSource,
 SourceBuffer::~SourceBuffer() {
   MOZ_ASSERT(NS_IsMainThread());
   MOZ_ASSERT(!mMediaSource);
+  if (mMemoryPressureObserver) {
+    mMemoryPressureObserver->Unregister();
+    mMemoryPressureObserver = nullptr;
+  }
   MSE_DEBUG("");
 }
 

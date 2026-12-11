@@ -20,7 +20,11 @@
 #include "mozilla/NotNull.h"
 #include "mozilla/TaskQueue.h"
 #include "mozilla/dom/MediaDebugInfoBinding.h"
+#include "nsCOMPtr.h"
 #include "nsTArray.h"
+
+class nsIFile;
+struct PRFileDesc;
 
 namespace mozilla {
 
@@ -116,6 +120,11 @@ class TrackBuffersManager final
   // determined automatically. This is currently used when the buffer's size is
   // close to full and the normal procedure to evict data is not enough.
   void EvictDataWithoutSize(TrackType aType, const media::TimeUnit& aTarget);
+
+  // Move payloads outside the playback window to a local spill file while
+  // retaining the samples' metadata and buffered ranges. This lets memory be
+  // reclaimed without forcing the page to fetch the media again.
+  void SpillData(const media::TimeUnit& aPlaybackTime, int64_t aTargetBytes);
 
   // Queue a task to run ChangeType
   void ChangeType(const MediaContainerType& aType);
@@ -307,6 +316,13 @@ class TrackBuffersManager final
 
   void DoEvictData(const media::TimeUnit& aPlaybackTime,
                    Maybe<int64_t> aSizeToEvict)
+      MOZ_REQUIRES(mTaskQueueCapability);
+  void DoSpillData(const media::TimeUnit& aPlaybackTime, int64_t aTargetBytes)
+      MOZ_REQUIRES(mTaskQueueCapability);
+  bool EnsureSpillFile() MOZ_REQUIRES(mTaskQueueCapability);
+  void CloseSpillFile();
+  bool SpillSample(MediaRawData* aSample) MOZ_REQUIRES(mTaskQueueCapability);
+  bool LoadSpilledSample(MediaRawData* aSample)
       MOZ_REQUIRES(mTaskQueueCapability);
 
   void GetDebugInfo(dom::TrackBuffersManagerDebugInfo& aInfo) const
@@ -584,6 +600,12 @@ class TrackBuffersManager final
   Maybe<EventTargetCapability<TaskQueue>> mTaskQueueCapability;
 
   Maybe<media::TimeUnit> mFrameEndTimeBeforeRecreateDemuxer;
+
+  // Lossless spill storage for media samples evicted from memory.
+  nsCOMPtr<nsIFile> mSpillFile;
+  PRFileDesc* mSpillFD = nullptr;
+  uint64_t mSpillNextOffset = 0;
+  uint64_t mSpillLimit = 0;
 };
 
 }  // namespace mozilla
