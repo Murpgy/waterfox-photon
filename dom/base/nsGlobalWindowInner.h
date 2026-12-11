@@ -1026,7 +1026,7 @@ class nsGlobalWindowInner final : public mozilla::dom::EventTarget,
   // Object Management
   virtual ~nsGlobalWindowInner();
 
-  void FreeInnerObjects();
+  void FreeInnerObjects(bool aClearDocument = true);
 
   // Initialize state that depends on the document.  By this point, mDoc should
   // be set correctly and have us set as its script global object.

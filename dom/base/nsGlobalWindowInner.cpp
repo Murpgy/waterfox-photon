@@ -1066,8 +1066,9 @@ nsGlobalWindowInner::~nsGlobalWindowInner() {
   }
 
   // In most cases this should already have been called, but call it again
-  // here to catch any corner cases.
-  FreeInnerObjects();
+  // here to catch any corner cases. Don't release the document from the
+  // destructor path.
+  FreeInnerObjects(false);
 
   if (sInnerWindowsById) {
     sInnerWindowsById->Remove(mWindowID);
@@ -1150,7 +1151,7 @@ void nsGlobalWindowInner::ShutDown() {
   sInnerWindowsById = nullptr;
 }
 
-void nsGlobalWindowInner::FreeInnerObjects() {
+void nsGlobalWindowInner::FreeInnerObjects(bool aClearDocument) {
   if (IsDying()) {
     return;
   }
@@ -1369,9 +1370,12 @@ void nsGlobalWindowInner::FreeInnerObjects() {
   HintIsLoading(false);
 
   // Break the remaining strong edges now instead of waiting for the cycle
-  // collector to unlink the inner window.
-  mWindowGlobalChild = nullptr;
-  mDoc = nullptr;
+  // collector to unlink the inner window. Skip this in the destructor path,
+  // where releasing the document could re-enter the half-destroyed window.
+  if (aClearDocument) {
+    mWindowGlobalChild = nullptr;
+    mDoc = nullptr;
+  }
 }
 
 //*****************************************************************************
