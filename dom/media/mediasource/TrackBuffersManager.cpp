@@ -635,6 +635,19 @@ void TrackBuffersManager::DoEvictData(const TimeUnit& aPlaybackTime,
     return;
   }
 
+  // Prefer moving payloads outside the playback window to the local spill
+  // file before dropping them. This keeps seeking within the buffered range
+  // working without a network refetch.
+  auto spillForEviction = [&](int64_t aTarget) -> int64_t {
+    if (aTarget <= 0 ||
+        !Preferences::GetBool("media.mediasource.eviction_spill", true)) {
+      return 0;
+    }
+    const int64_t before = GetSize();
+    DoSpillData(aPlaybackTime, aTarget);
+    return before - GetSize();
+  };
+
   // The targeted playback time isn't in the buffered range yet, we're waiting
   // for the data so all data in current buffered range are evictable.
   if (!aSizeToEvict) {
@@ -645,12 +658,18 @@ void TrackBuffersManager::DoEvictData(const TimeUnit& aPlaybackTime,
       return;
     }
     // Evict data until the size falls below the threshold we set.
-    const int64_t sizeToEvict =
-        GetSize() - static_cast<int64_t>(EvictionThreshold() *
-                                         mEvictionBufferWatermarkRatio);
+    const int64_t thresholdSize = static_cast<int64_t>(
+        EvictionThreshold() * mEvictionBufferWatermarkRatio);
+    int64_t sizeToEvict = GetSize() - thresholdSize;
     // Another eviction or frame removal has been executed before this task.
     if (sizeToEvict <= 0) {
       return;
+    }
+    if (spillForEviction(sizeToEvict) > 0) {
+      sizeToEvict = GetSize() - thresholdSize;
+      if (sizeToEvict <= 0) {
+        return;
+      }
     }
     int64_t toEvict = sizeToEvict;
 
@@ -712,6 +731,11 @@ void TrackBuffersManager::DoEvictData(const TimeUnit& aPlaybackTime,
   TimeUnit lowerLimit = std::min(track.mNextSampleTime, aPlaybackTime);
   uint32_t lastKeyFrameIndex = 0;
   int64_t sizeToEvict = *aSizeToEvict;
+  int64_t spilled = spillForEviction(sizeToEvict);
+  if (spilled >= sizeToEvict) {
+    return;
+  }
+  sizeToEvict -= spilled;
   int64_t toEvict = sizeToEvict;
   int64_t partialEvict = 0;
   for (uint32_t i = 0; i < buffer.Length(); i++) {

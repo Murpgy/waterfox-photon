@@ -24,6 +24,7 @@
 #include "mozilla/CheckedInt.h"
 #include "mozilla/DebugOnly.h"
 #include "mozilla/Likely.h"
+#include "mozilla/Preferences.h"
 #include "mozilla/RefPtr.h"
 #include "mozilla/StaticMutex.h"
 #include "mozilla/StaticPrefs_image.h"
@@ -1653,6 +1654,17 @@ void SurfaceCache::Initialize() {
   uint64_t proposedSize = memorySize / surfaceCacheSizeFactor;
   uint64_t surfaceCacheSizeBytes =
       min(proposedSize, surfaceCacheMaxSizeKB * 1024);
+
+  // This cache is per content process. Scale its limit by the configured
+  // process count so the aggregate does not multiply the full per-process
+  // cap. This is a lower bound: isolated sites can run more processes.
+  uint32_t contentProcessCount =
+      std::max(1, Preferences::GetInt("dom.ipc.processCount", 8));
+  uint64_t scaledSize = surfaceCacheSizeBytes / contentProcessCount;
+  surfaceCacheSizeBytes = std::min(
+      surfaceCacheSizeBytes,
+      std::max<uint64_t>(scaledSize, 16 * 1024 * 1024));
+
   uint32_t finalSurfaceCacheSizeBytes =
       min(surfaceCacheSizeBytes, uint64_t(UINT32_MAX));
 
