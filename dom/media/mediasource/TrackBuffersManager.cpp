@@ -20,9 +20,12 @@
 #include "mozilla/ProfilerLabels.h"
 #include "mozilla/ProfilerMarkers.h"
 #include "mozilla/StaticPrefs_media.h"
+#include "nsAppDirectoryServiceDefs.h"
+#include "nsDirectoryService.h"
 #include "nsDirectoryServiceDefs.h"
 #include "nsIFile.h"
 #include "nsMimeTypes.h"
+#include "nsString.h"
 #include "prio.h"
 
 extern mozilla::LogModule* GetMediaSourceLog();
