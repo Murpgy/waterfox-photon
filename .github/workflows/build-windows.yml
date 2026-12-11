@@ -39,8 +39,18 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
+      - name: Initialize l10n submodule over HTTPS
+        shell: bash
+        run: |
+          git config --global url."https://github.com/".insteadOf "git@github.com:"
+          git submodule update --init waterfox/browser/locales
+
       - name: Install sccache
         uses: mozilla-actions/sccache-action@9e7fa8a12102821edf02ca5dbea1acd0f89a2696 # v0.0.10
+
+      - name: Put sccache on PATH
+        shell: bash
+        run: echo "$(dirname "${SCCACHE_PATH}")" >> "$GITHUB_PATH"
 
       - name: Optimized mozconfig (Windows cross, -O3, no LTO, -j1)
         shell: bash
