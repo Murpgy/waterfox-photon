@@ -29,6 +29,18 @@ const MAX_MUTATION_DELTA_CLASSES = 500;
 const MAX_MUTATION_DELTA_IDS = 500;
 const MAX_COSMETIC_SELECTORS = 10000;
 const PROCEDURAL_ACTION_DELAY_MS = 250;
+const SCRIPTLET_CACHE_MAX = 100;
+
+const SCRIPTLET_PRELUDE = `
+if (typeof globalThis.scriptletGlobals === "undefined" ||
+  !(globalThis.scriptletGlobals instanceof Map)) {
+  globalThis.scriptletGlobals = new Map();
+}
+const scriptletGlobals = globalThis.scriptletGlobals;
+`;
+
+// Compiled scriptlets are reusable across documents in this content process.
+const scriptletScriptCache = new Map();
 
 /**
  * JSWindowActor child for blocker behaviour in content processes. Receives
@@ -626,7 +638,7 @@ export class WaterfoxBlockerChild extends JSWindowActorChild {
   _setupProceduralActions(actions) {
     const doc = this.document;
     const contentWin = this.contentWindow;
-    if (!doc || !contentWin) {
+    if (!doc || !contentWin || !this._isTopLevelDocument()) {
       return;
     }
 
@@ -1054,12 +1066,20 @@ export class WaterfoxBlockerChild extends JSWindowActorChild {
     }
   }
 
+  _isTopLevelDocument() {
+    try {
+      return this.browsingContext === this.browsingContext?.top;
+    } catch (_) {
+      return false;
+    }
+  }
+
   /**
    * @param {string[]} exceptions
    */
   _setupGenericHideObserver(exceptions) {
     const doc = this.document;
-    if (!doc) {
+    if (!doc || !this._isTopLevelDocument()) {
       return;
     }
 
@@ -1099,6 +1119,10 @@ export class WaterfoxBlockerChild extends JSWindowActorChild {
         return;
       }
 
+      if (this._mutationTimeout) {
+        return;
+      }
+
       // Extract tokens immediately so we hold only strings, not DOM nodes.
       const delta = this._extractDeltaFromMutations(mutations);
       if (delta.classes.length) {
@@ -1106,10 +1130,6 @@ export class WaterfoxBlockerChild extends JSWindowActorChild {
       }
       if (delta.ids.length) {
         this._pendingIds.push(...delta.ids);
-      }
-
-      if (this._mutationTimeout) {
-        return;
       }
 
       this._mutationTimeout = contentWin.setTimeout(() => {
@@ -1283,6 +1303,32 @@ export class WaterfoxBlockerChild extends JSWindowActorChild {
     }
   }
 
+  async _getCompiledScriptlet(scriptText) {
+    let entry = scriptletScriptCache.get(scriptText);
+    if (entry) {
+      // Refresh the LRU position.
+      scriptletScriptCache.delete(scriptText);
+      scriptletScriptCache.set(scriptText, entry);
+      return entry;
+    }
+
+    const scriptUrl = `data:text/javascript,${encodeURIComponent(
+      SCRIPTLET_PRELUDE + scriptText
+    )}`;
+    entry = ChromeUtils.compileScript(scriptUrl, {
+      filename: "waterfox-blocker-scriptlet.js",
+    }).catch(err => {
+      scriptletScriptCache.delete(scriptText);
+      throw err;
+    });
+    scriptletScriptCache.set(scriptText, entry);
+
+    if (scriptletScriptCache.size > SCRIPTLET_CACHE_MAX) {
+      scriptletScriptCache.delete(scriptletScriptCache.keys().next().value);
+    }
+    return entry;
+  }
+
   /**
    * @param {string} scriptText
    * @param {object} [options]
@@ -1315,22 +1361,9 @@ export class WaterfoxBlockerChild extends JSWindowActorChild {
     // Compile and execute directly in the page's main world, following
     // ExtensionContent's "MAIN" world path. This avoids page CSP blocking a
     // DOM <script> element and avoids waiving Xrays to call page DOM APIs.
-    const prelude = `
-if (typeof globalThis.scriptletGlobals === "undefined" ||
-  !(globalThis.scriptletGlobals instanceof Map)) {
-  globalThis.scriptletGlobals = new Map();
-}
-const scriptletGlobals = globalThis.scriptletGlobals;
-`;
-
     let script;
     try {
-      const scriptUrl = `data:text/javascript,${encodeURIComponent(
-        prelude + scriptText
-      )}`;
-      script = await ChromeUtils.compileScript(scriptUrl, {
-        filename: "waterfox-blocker-scriptlet.js",
-      });
+      script = await this._getCompiledScriptlet(scriptText);
     } catch (err) {
       console.error("[WaterfoxBlockerChild] failed to compile scriptlet:", err);
       if (this._scriptletInjectedDocument === doc) {

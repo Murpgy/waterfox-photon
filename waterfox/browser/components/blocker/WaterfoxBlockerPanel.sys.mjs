@@ -661,7 +661,7 @@ export const WaterfoxBlockerPanel = {
     }
 
     this._injectPanelIntoWindow(win);
-    this._refreshWindow(win);
+    this._refreshWindow(win, { forcePanel: true });
 
     const button =
       lazy.CustomizableUI.getWidget(WIDGET_ID)?.forWindow(win)?.node || null;
@@ -932,7 +932,7 @@ export const WaterfoxBlockerPanel = {
     }
   },
 
-  _refreshPanelForWindow(win, blockedCount, enabled) {
+  _refreshPanelForWindow(win, blockedCount, enabled, refreshOptions = {}) {
     const doc = win?.document;
     if (!doc) {
       return;
@@ -960,8 +960,6 @@ export const WaterfoxBlockerPanel = {
         : this._readBlockedCount(browserId);
     const visibleBadgeCount = siteBlockingEnabled ? count : 0;
 
-    const stats = WaterfoxBlockerService.getBlockedStats(browserId);
-
     let state = "unavailable";
     if (!activeEnabled) {
       state = "disabled";
@@ -974,6 +972,18 @@ export const WaterfoxBlockerPanel = {
     } else {
       state = "active";
     }
+
+    if (refreshOptions.badgeOnly) {
+      this._updateToolbarButtonForWindow(
+        win,
+        visibleBadgeCount,
+        protectable,
+        state
+      );
+      return;
+    }
+
+    const stats = WaterfoxBlockerService.getBlockedStats(browserId);
 
     this._refreshHero(doc, { state, host, total: count });
 
@@ -1016,7 +1026,27 @@ export const WaterfoxBlockerPanel = {
     );
   },
 
-  _refreshWindow(win) {
+  _isPanelOpen(win) {
+    const panel = this._getPanelNode(win?.document);
+    return panel?.state === "open" || panel?.state === "showing";
+  },
+
+  _scheduleRefreshWindow(win) {
+    const state = this._windowState.get(win);
+    if (!state || state.refreshTimer) {
+      return;
+    }
+    state.refreshTimer = win.setTimeout(() => {
+      state.refreshTimer = null;
+      this._refreshWindow(win);
+    }, 200);
+  },
+
+  _scheduleRefreshAllWindows() {
+    forEachBrowserWindow(win => this._scheduleRefreshWindow(win));
+  },
+
+  _refreshWindow(win, options = {}) {
     const browserId = this._getCurrentBrowserId(win);
 
     if (!win?.document) {
@@ -1026,8 +1056,11 @@ export const WaterfoxBlockerPanel = {
     this._injectPanelIntoWindow(win);
 
     const blockedCount = this._readBlockedCount(browserId);
+    const badgeOnly = !options.forcePanel && !this._isPanelOpen(win);
 
-    this._refreshPanelForWindow(win, blockedCount, lazy.enabled);
+    this._refreshPanelForWindow(win, blockedCount, lazy.enabled, {
+      badgeOnly,
+    });
   },
 
   _setSiteExceptionForCurrentSite(win, disableForSite) {
@@ -1081,6 +1114,10 @@ export const WaterfoxBlockerPanel = {
 
     const state = this._windowState.get(win);
     if (state) {
+      if (state.refreshTimer) {
+        win.clearTimeout(state.refreshTimer);
+        state.refreshTimer = null;
+      }
       try {
         doc.removeEventListener("toggle", state.onToggle, true);
         win.gBrowser?.removeTabsProgressListener?.(state.progressListener);
@@ -1173,9 +1210,22 @@ export const WaterfoxBlockerPanel = {
         this._onSiteProtectionEvent(subject);
         break;
 
-      case TOPIC_BLOCKED_COUNT_UPDATED:
+      case TOPIC_BLOCKED_COUNT_UPDATED: {
+        const browserId = subject?.wrappedJSObject?.browserId || 0;
+        if (!browserId) {
+          this._scheduleRefreshAllWindows();
+          break;
+        }
+        forEachBrowserWindow(win => {
+          if (this._getCurrentBrowserId(win) === browserId) {
+            this._scheduleRefreshWindow(win);
+          }
+        });
+        break;
+      }
+
       case TOPIC_BLOCKED_COUNTS_CLEARED:
-        this._refreshAllWindows();
+        this._scheduleRefreshAllWindows();
         break;
     }
   },
