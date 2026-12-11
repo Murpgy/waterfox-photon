@@ -1367,6 +1367,11 @@ void nsGlobalWindowInner::FreeInnerObjects() {
   mIntlUtils = nullptr;
 
   HintIsLoading(false);
+
+  // Break the remaining strong edges now instead of waiting for the cycle
+  // collector to unlink the inner window.
+  mWindowGlobalChild = nullptr;
+  mDoc = nullptr;
 }
 
 //*****************************************************************************

@@ -2535,6 +2535,7 @@ nsresult nsGlobalWindowOuter::SetNewDocument(Document* aDocument,
   // its not being reused and clear our reference.
   if (doomCurrentInner) {
     currentInner->FreeInnerObjects();
+    nsJSContext::MaybePokeCC();
   }
   currentInner = nullptr;
 
@@ -2748,6 +2749,7 @@ void nsGlobalWindowOuter::DetachFromDocShell(bool aIsBeingDiscarded) {
     MOZ_ASSERT(!inner->mOuterWindow || inner->mOuterWindow == this);
     inner->FreeInnerObjects();
   }
+  nsJSContext::MaybePokeCC();
 
   // Don't report that we were detached to the nsWindowMemoryReporter, as it
   // only tracks inner windows.

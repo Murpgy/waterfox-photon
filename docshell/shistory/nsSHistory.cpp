@@ -268,9 +268,20 @@ nsSHistory::nsSHistory(BrowsingContext* aRootBC)
 }
 
 nsSHistory::~nsSHistory() {
+  // Remove this history before rebalancing the remaining viewers so that the
+  // global eviction pass does not inspect a partially destroyed history.
+  if (isInList()) {
+    remove();
+  }
+
   // Clear mEntries explicitly here so that the destructor of the entries
   // can still access nsSHistory in a reasonable way.
   mEntries.Clear();
+
+  // Closing a tab can leave viewers in otherwise-empty content processes.
+  // Re-run the global cap so those viewers are evicted even when no remaining
+  // tab navigates.
+  GloballyEvictDocumentViewers();
 }
 
 NS_IMPL_ADDREF(nsSHistory)
