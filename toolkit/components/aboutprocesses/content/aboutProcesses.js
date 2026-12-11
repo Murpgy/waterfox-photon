@@ -1309,6 +1309,10 @@ var Control = {
     );
   },
   async update(force = false) {
+    if (document.hidden && !force) {
+      return;
+    }
+
     await State.update(force);
 
     if (document.hidden) {

@@ -58,7 +58,6 @@ export const TabFeatures = {
     }
   },
 
-
   onWindowOpened(win) {
     if (this._windows.has(win)) {
       return;
@@ -151,7 +150,10 @@ export const TabFeatures = {
     win.gBrowser.tabContainer.addEventListener("TabOpen", event => {
       const browser = win.gBrowser.getBrowserForTab(event.target);
       const url = this._customNewTabURL;
-      if (url && /^https?:\/\//.test(url) && url === win.BROWSER_NEW_TAB_URL) {
+      if (!url) {
+        return;
+      }
+      if (/^https?:\/\//.test(url) && url === win.BROWSER_NEW_TAB_URL) {
         const state = win.gURLBar.getBrowserState(browser);
         if (state.urlbarFocused) {
           state.customNewTabURL = url;

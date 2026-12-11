@@ -450,7 +450,6 @@
       let tabToWarm = event.target.classList.contains("tab-close-button")
         ? gBrowser._findTabToBlurTo(this)
         : this;
-      gBrowser.warmupTab(tabToWarm);
 
       if (this.hasTabNote) {
         const noteIcon = this.noteIcon;
@@ -477,6 +476,15 @@
       // If the previous target wasn't part of this tab then this is a mouseenter event.
       if (!this.contains(event.relatedTarget)) {
         this._mouseenter();
+        if (this._warmupTimer) {
+          this.ownerGlobal.clearTimeout(this._warmupTimer);
+        }
+        this._warmupTimer = this.ownerGlobal.setTimeout(() => {
+          this._warmupTimer = null;
+          if (this.isConnected && this.visible) {
+            gBrowser.warmupTab(tabToWarm);
+          }
+        }, 100);
       }
     }
 
@@ -501,6 +509,10 @@
 
       // If the new target is not part of this tab then this is a mouseleave event.
       if (!this.contains(event.relatedTarget)) {
+        if (this._warmupTimer) {
+          this.ownerGlobal.clearTimeout(this._warmupTimer);
+          this._warmupTimer = null;
+        }
         this._mouseleave();
       }
     }

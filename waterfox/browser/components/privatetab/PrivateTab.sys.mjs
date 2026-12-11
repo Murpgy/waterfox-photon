@@ -187,7 +187,11 @@ export const PrivateTab = {
 
   _updatePrivateUI(win) {
     const isPrivate = this.isPrivate(win.gBrowser.selectedTab);
-    Services.prefs.setBoolPref(SELECTED_PRIVATE_PREF, isPrivate);
+    if (
+      Services.prefs.getBoolPref(SELECTED_PRIVATE_PREF, false) !== isPrivate
+    ) {
+      Services.prefs.setBoolPref(SELECTED_PRIVATE_PREF, isPrivate);
+    }
     win.document.documentElement.toggleAttribute(
       "waterfox-private-tab",
       isPrivate

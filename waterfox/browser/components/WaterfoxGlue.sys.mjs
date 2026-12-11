@@ -51,6 +51,8 @@ function setBoolPrefIfUnset(pref, value) {
 }
 
 export const WaterfoxGlue = {
+  _delayedInitialized: false,
+
   init() {
     // Bring the tree tabs store up before any window restores, so its session
     // restore handling and the one time pref migration run first.
@@ -62,9 +64,6 @@ export const WaterfoxGlue = {
     lazy.WaterfoxStyles.init();
     lazy.WaterfoxTheme.init();
     lazy.WaterfoxThemeColors.init();
-
-    lazy.WaterfoxSearchExtensionPolicy.init();
-    lazy.WaterfoxSearchTweaks.init();
 
     // Register the blocker window actors early so cosmetic filtering and
     // scriptlet hooks run for the first pages.
@@ -119,24 +118,41 @@ export const WaterfoxGlue = {
       remoteTypes: ["parent", "privilegedabout"],
     });
 
-    lazy.WaterfoxBlockerPanel.init();
-    lazy.WaterfoxBlockerExtensionDetector.init();
     lazy.WaterfoxBlockerService.init().catch(error =>
       console.error("WaterfoxBlockerService startup init failed", error)
     );
 
+    Services.obs.addObserver(this, "browser-first-window-ready");
+    Services.obs.addObserver(this, "browser-delayed-startup-finished");
+  },
+
+  initDelayed() {
+    if (this._delayedInitialized) {
+      return;
+    }
+    this._delayedInitialized = true;
+
+    lazy.ICloudPasswordsIntegration.init();
+    lazy.WaterfoxSearchExtensionPolicy.init();
+    lazy.WaterfoxSearchTweaks.init();
+    lazy.WaterfoxBlockerPanel.init();
+    lazy.WaterfoxBlockerExtensionDetector.init();
     lazy.LiveBookmarksUI.init();
     lazy.PrivateTab.init();
     lazy.StatusBar.init();
     lazy.TabFeatures.init();
     lazy.TabGrouping.init();
     lazy.UICustomizations.init();
-    Services.obs.addObserver(this, "browser-delayed-startup-finished");
   },
 
   observe(subject, topic) {
     switch (topic) {
+      case "browser-first-window-ready":
+        this.initDelayed();
+        break;
+
       case "browser-delayed-startup-finished":
+        this.initDelayed();
         lazy.LiveBookmarksUI.onWindowOpened(subject);
         lazy.PrivateTab.onWindowOpened(subject);
         lazy.StatusBar.onWindowOpened(subject);
@@ -149,7 +165,6 @@ export const WaterfoxGlue = {
   },
 
   prepareProfileUpgrade() {
-    lazy.ICloudPasswordsIntegration.init();
     const version = Services.prefs.getIntPref(MIGRATION_PREF, 0);
     if (version <= 0 || version >= SIDEBAR_MIGRATION_VERSION) {
       return;

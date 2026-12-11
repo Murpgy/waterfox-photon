@@ -45,8 +45,13 @@ ChromeUtils.defineESModuleGetters(lazy, {
  * @returns {boolean}
  */
 function canOpenAsSmartWindow(forcePrivate = false) {
+  if (
+    forcePrivate ||
+    !Services.prefs.getBoolPref("browser.smartwindow.enabled", false)
+  ) {
+    return false;
+  }
   return (
-    !forcePrivate &&
     lazy.AIWindow.shouldOpenAsSmartWindow() &&
     lazy.AIWindowAccountAuth.hasToSConsent
   );

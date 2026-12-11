@@ -23,6 +23,7 @@ export class SidebarOpenTabs extends SidebarPage {
   };
 
   initialWindowsReady = false;
+  updateTimer = null;
 
   constructor() {
     super();
@@ -49,6 +50,10 @@ export class SidebarOpenTabs extends SidebarPage {
   disconnectedCallback() {
     super.disconnectedCallback();
     this.openTabsTarget.removeEventListener("TabChange", this);
+    if (this.updateTimer) {
+      clearTimeout(this.updateTimer);
+      this.updateTimer = null;
+    }
   }
 
   shouldUpdate(changedProperties) {
@@ -61,7 +66,13 @@ export class SidebarOpenTabs extends SidebarPage {
   handleEvent(e) {
     switch (e.type) {
       case "TabChange":
-        this.#updateWindowList();
+        if (this.updateTimer) {
+          break;
+        }
+        this.updateTimer = setTimeout(() => {
+          this.updateTimer = null;
+          this.#updateWindowList();
+        }, 100);
         break;
       default:
         super.handleEvent(e);

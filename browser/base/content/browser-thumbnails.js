@@ -136,6 +136,11 @@ var gBrowserThumbnails = {
   },
 
   _delayedCapture: function Thumbnails_delayedCapture(aBrowser) {
+    // Capture only ever applies to the selected tab; don't arm timers and
+    // scroll listeners for every background tab that finishes loading.
+    if (aBrowser != gBrowser.selectedBrowser) {
+      return;
+    }
     if (this._timeouts.has(aBrowser)) {
       this._cancelDelayedCallbacks(aBrowser);
     } else {

@@ -5026,7 +5026,7 @@
         tab.group.collapsed = false;
       }
 
-      this._updateTabsAfterInsert();
+      this._updateTabsAfterInsert(Math.max(0, this.tabs.indexOf(tab)));
 
       if (pinned) {
         this._updateTabBarForPinnedTabs();
@@ -6171,9 +6171,18 @@
       this.tabContainer._invalidateCachedTabs();
 
       // ... and fix up the _tPos properties immediately.
+      const showTabNumbers = Services.prefs.getBoolPref(
+        "userChrome.counter.tab",
+        false
+      );
       for (let i = aTab._tPos; i < this.tabs.length; i++) {
         this.tabs[i]._tPos = i;
-        this.tabs[i].setAttribute("data-tab-number", i + 1);
+        if (showTabNumbers) {
+          const value = String(i + 1);
+          if (this.tabs[i].getAttribute("data-tab-number") !== value) {
+            this.tabs[i].setAttribute("data-tab-number", value);
+          }
+        }
       }
 
       if (!this.#windowIsClosing) {
@@ -7225,10 +7234,19 @@
       return !!(element?.tagName == "tab-split-view-wrapper");
     }
 
-    _updateTabsAfterInsert() {
+    _updateTabsAfterInsert(startIndex = 0) {
+      const showTabNumbers = Services.prefs.getBoolPref(
+        "userChrome.counter.tab",
+        false
+      );
       for (let i = 0; i < this.tabs.length; i++) {
         this.tabs[i]._tPos = i;
-        this.tabs[i].setAttribute("data-tab-number", i + 1);
+        if (showTabNumbers && i >= startIndex) {
+          const value = String(i + 1);
+          if (this.tabs[i].getAttribute("data-tab-number") !== value) {
+            this.tabs[i].setAttribute("data-tab-number", value);
+          }
+        }
         this.tabs[i]._selected = false;
       }
 
@@ -7687,6 +7705,10 @@
 
       let wasFocused = document.activeElement == this.selectedTab;
       let previousTabStates = tabs.map(tab => this.#getTabMoveState(tab));
+      let firstMoved = this.tabs.length;
+      for (const state of previousTabStates) {
+        firstMoved = Math.min(firstMoved, state.tPos);
+      }
 
       moveActionCallback();
 
@@ -7694,7 +7716,7 @@
       // changed.
       this.tabContainer._invalidateCachedTabs();
       this.#lastRelatedTabMap = new WeakMap();
-      this._updateTabsAfterInsert();
+      this._updateTabsAfterInsert(firstMoved);
 
       if (wasFocused) {
         this.selectedTab.focus();

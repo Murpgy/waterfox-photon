@@ -100,7 +100,12 @@ export class FeedDiscoveryChild extends JSWindowActorChild {
       }
     });
     this.#observeHead();
-    this.#scheduleChanged();
+    if (
+      this.#isDirectCandidate() ||
+      this.document.querySelector('link[rel~="alternate"]')
+    ) {
+      this.#scheduleChanged();
+    }
   }
 
   #isDirectCandidate() {
