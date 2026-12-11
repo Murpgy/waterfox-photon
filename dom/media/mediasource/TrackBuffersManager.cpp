@@ -810,7 +810,8 @@ bool TrackBuffersManager::EnsureSpillFile() {
   if (NS_FAILED(mSpillFile->GetNativePath(path))) {
     return false;
   }
-  mSpillFD = PR_Open(path.get(), PR_RDWR | PR_CREATE | PR_TRUNCATE, 0600);
+  mSpillFD =
+      PR_Open(path.get(), PR_RDWR | PR_CREATE_FILE | PR_TRUNCATE, 0600);
   return !!mSpillFD;
 }
 
