@@ -693,6 +693,7 @@ class TelemetryHandler {
     let item = this._browserInfoByURL.get(urlKey);
 
     if (item) {
+      const alreadyTracked = item.browserTelemetryStateMap.has(browser);
       item.browserTelemetryStateMap.set(browser, {
         adsReported: false,
         adImpressionsReported: false,
@@ -709,7 +710,9 @@ class TelemetryHandler {
         searchQuery: info.searchQuery,
         currentPageType: info.pageType,
       });
-      item.count++;
+      if (!alreadyTracked) {
+        item.count++;
+      }
       item.source = source;
       item.newtabSessionId = newtabSessionId;
     } else {

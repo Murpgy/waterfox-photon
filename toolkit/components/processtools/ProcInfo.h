@@ -148,6 +148,8 @@ struct ProcInfo {
   nsCString origin;
   // Memory size in bytes.
   uint64_t memory = 0;
+  // Working set size in bytes, when available.
+  uint64_t memoryWorkingSet = 0;
   // CPU time in ns.
   uint64_t cpuTime = 0;
   uint64_t cpuCycleCount = 0;
@@ -260,6 +262,7 @@ nsresult CopySysProcInfoToDOM(const ProcInfo& source, T* dest) {
   // Copy system info.
   dest->mPid = source.pid;
   dest->mMemory = source.memory;
+  dest->mMemoryWorkingSet = source.memoryWorkingSet;
   dest->mCpuTime = source.cpuTime;
   dest->mCpuCycleCount = source.cpuCycleCount;
 

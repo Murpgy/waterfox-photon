@@ -1103,6 +1103,9 @@ dictionary ChildProcInfoDictionary {
   // On Windows this will return the Commit Size.
   unsigned long long memory = 0;
 
+  // Working set size in bytes, when available.
+  unsigned long long memoryWorkingSet = 0;
+
   // Total CPU time spent by the process, in ns.
   unsigned long long cpuTime = 0;
 
@@ -1147,6 +1150,9 @@ dictionary ParentProcInfoDictionary {
   // On Mac and Linux this matches the values shown by the system monitors.
   // On Windows this will return the Commit Size.
   unsigned long long memory = 0;
+
+  // Working set size in bytes, when available.
+  unsigned long long memoryWorkingSet = 0;
 
   // Total CPU time spent by the process, in ns.
   unsigned long long cpuTime = 0;

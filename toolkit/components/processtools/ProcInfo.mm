@@ -124,7 +124,10 @@ ProcInfoPromise::ResolveOrRejectValue GetProcInfoSync(
     count = TASK_VM_INFO_COUNT;
     kr = task_info(selectedTask, TASK_VM_INFO, (task_info_t)&task_vm_info,
                    &count);
-    info.memory = kr == KERN_SUCCESS ? task_vm_info.phys_footprint : 0;
+    if (kr == KERN_SUCCESS) {
+      info.memory = task_vm_info.phys_footprint;
+      info.memoryWorkingSet = task_vm_info.resident_size;
+    }
 
     // Now getting threads info
 

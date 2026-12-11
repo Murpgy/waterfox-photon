@@ -271,6 +271,7 @@ var State = {
       pid: cur.pid,
       childID: cur.childID,
       totalRamSize: cur.memory,
+      totalWorkingSetSize: cur.memoryWorkingSet || cur.memory,
       deltaRamSize: null,
       totalCpu: cur.cpuTime,
       slopeCpu: null,
@@ -654,7 +655,7 @@ var View = {
    * @return {DOMElement} The row displaying the process.
    */
   displayProcessRow(data, maxSlopeCpu) {
-    const cellCount = 4;
+    const cellCount = 5;
     let rowId = "p:" + data.pid;
     let row = this._getOrCreateRow(rowId, cellCount);
     row.process = data;
@@ -703,8 +704,22 @@ var View = {
     let cpuCell = memoryCell.nextSibling;
     this.displayCpu(data, cpuCell, maxSlopeCpu);
 
+    // Column: Working set
+    let workingSetCell = cpuCell.nextSibling;
+    {
+      let formattedTotal = this._formatMemory(data.totalWorkingSetSize);
+      this._fillCell(workingSetCell, {
+        fluentName: "about-processes-total-memory-size-no-change",
+        fluentArgs: {
+          total: formattedTotal.amount,
+          totalUnit: gLocalizedUnits.memory[formattedTotal.unit],
+        },
+        classes: ["memory"],
+      });
+    }
+
     // Column: Actions with Kill button – but not for all processes.
-    let actionCell = cpuCell.nextSibling;
+    let actionCell = workingSetCell.nextSibling;
 
     if (!actionCell.firstChild) {
       let span = document.createElement("span");
@@ -1413,6 +1428,7 @@ var Control = {
           order = this._compareCpu(a, b);
           break;
         case "column-memory-resident":
+        case "column-memory-working-set":
         case null:
           order = a.tid - b.tid;
           break;
@@ -1440,6 +1456,9 @@ var Control = {
           break;
         case "column-memory-resident":
           order = b.totalRamSize - a.totalRamSize;
+          break;
+        case "column-memory-working-set":
+          order = b.totalWorkingSetSize - a.totalWorkingSetSize;
           break;
         case null:
           // Default order: classify processes by group.

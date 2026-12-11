@@ -106,40 +106,42 @@ ProcInfoPromise::ResolveOrRejectValue GetProcInfoSync(
   // ---- Copying data on processes (minus threads).
 
   for (const auto& request : aRequests) {
-    nsAutoHandle handle(OpenProcess(PROCESS_QUERY_INFORMATION | PROCESS_VM_READ,
-                                    FALSE, request.pid));
+    HANDLE rawHandle =
+        OpenProcess(PROCESS_QUERY_INFORMATION | PROCESS_VM_READ, FALSE,
+                    request.pid);
+    if (!rawHandle) {
+      // Some sandboxed processes can be queried with limited information
+      // access but not PROCESS_QUERY_INFORMATION.
+      rawHandle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION |
+                                  PROCESS_VM_READ,
+                              FALSE, request.pid);
+    }
+    nsAutoHandle handle(rawHandle);
 
     if (!handle) {
       // Ignore process, it may have died.
       continue;
     }
 
-    uint64_t cpuCycleTime;
-    if (!QueryProcessCycleTime(handle.get(), &cpuCycleTime)) {
-      // Ignore process, it may have died.
-      continue;
-    }
+    uint64_t cpuCycleTime = 0;
+    bool hasCycleTime = QueryProcessCycleTime(handle.get(), &cpuCycleTime);
 
-    uint64_t cpuTime;
-    if (frequencyInMHz) {
+    uint64_t cpuTime = 0;
+    if (hasCycleTime && frequencyInMHz) {
       cpuTime = cpuCycleTime * PR_USEC_PER_NSEC / frequencyInMHz;
     } else {
       FILETIME createTime, exitTime, kernelTime, userTime;
-      if (!GetProcessTimes(handle.get(), &createTime, &exitTime, &kernelTime,
-                           &userTime)) {
-        // Ignore process, it may have died.
-        continue;
+      if (GetProcessTimes(handle.get(), &createTime, &exitTime, &kernelTime,
+                          &userTime)) {
+        cpuTime = ToNanoSeconds(kernelTime) + ToNanoSeconds(userTime);
       }
-      cpuTime = ToNanoSeconds(kernelTime) + ToNanoSeconds(userTime);
     }
 
-    PROCESS_MEMORY_COUNTERS_EX memoryCounters;
-    if (!GetProcessMemoryInfo(handle.get(),
-                              (PPROCESS_MEMORY_COUNTERS)&memoryCounters,
-                              sizeof(memoryCounters))) {
-      // Ignore process, it may have died.
-      continue;
-    }
+    PROCESS_MEMORY_COUNTERS_EX memoryCounters{};
+    bool hasMemory =
+        GetProcessMemoryInfo(handle.get(),
+                             (PPROCESS_MEMORY_COUNTERS)&memoryCounters,
+                             sizeof(memoryCounters));
 
     // Assumption: values of `pid` are distinct between processes,
     // regardless of any race condition we might have stumbled upon. Even
@@ -156,7 +158,8 @@ ProcInfoPromise::ResolveOrRejectValue GetProcInfoSync(
     info.utilityActors = std::move(request.utilityInfo);
     info.cpuTime = cpuTime;
     info.cpuCycleCount = cpuCycleTime;
-    info.memory = memoryCounters.PrivateUsage;
+    info.memory = hasMemory ? memoryCounters.PrivateUsage : 0;
+    info.memoryWorkingSet = hasMemory ? memoryCounters.WorkingSetSize : 0;
 
     if (!gathered.put(request.pid, std::move(info))) {
       result.SetReject(NS_ERROR_OUT_OF_MEMORY);

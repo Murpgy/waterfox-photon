@@ -265,6 +265,7 @@ ProcInfoPromise::ResolveOrRejectValue GetProcInfoSync(
       fclose(f);
       if (nread == MAX_FIELD) {
         info.memory = (resident - shared) * getpagesize();
+        info.memoryWorkingSet = resident * getpagesize();
       }
     }
 

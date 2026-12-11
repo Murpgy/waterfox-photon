@@ -468,10 +468,18 @@ window.onload = function () {
   const CCDesc = "Do a cycle collection.";
   const MMDesc =
     'Send three "heap-minimize" notifications in a ' +
-    "row.  Each notification triggers a global garbage " +
-    "collection followed by a cycle collection, and causes the " +
-    "process to reduce memory usage in other ways, e.g. by " +
-    "flushing various caches.";
+    "row to every process, including GPU, RDD and utility processes. " +
+    "Each notification triggers a global garbage collection followed " +
+    "by a cycle collection, and causes the process to reduce memory " +
+    "usage in other ways, e.g. by flushing various caches.";
+  const DefragDesc =
+    "Run the all-process memory minimization and then ask subsystems " +
+    "to release additional reclaimable memory. This cannot compact " +
+    "live allocations; use Restart GPU Process or restart the browser " +
+    "to release live process memory.";
+  const GPUDesc =
+    "Restart the GPU process to release driver and texture memory. " +
+    "Tabs stay open; WebGL and video playback may briefly reset.";
 
   const GCAndCCLogDesc =
     "Save garbage collection log and concise cycle " +
@@ -545,6 +553,17 @@ window.onload = function () {
   appendButton(row3, GCDesc, doGC, "GC");
   appendButton(row3, CCDesc, doCC, "CC");
   appendButton(row3, MMDesc, doMMU, "Minimize memory usage");
+  appendButton(row3, DefragDesc, doDefrag, "Defragment memory", "defragButton");
+  const gpuProcessPid = window.windowUtils?.gpuProcessPid;
+  if (gpuProcessPid !== undefined && gpuProcessPid != -1) {
+    appendButton(
+      row3,
+      GPUDesc,
+      doRestartGpuProcess,
+      "Restart GPU process",
+      "restartGpuProcessButton"
+    );
+  }
 
   let row4 = appendElement(ops, "div", "opsRow");
 
@@ -659,13 +678,49 @@ function doCC() {
 }
 
 function doMMU() {
-  Services.obs.notifyObservers(null, "child-mmu-request");
-  gMgr.minimizeMemoryUsage(() =>
-    updateMainAndFooter(
-      "Memory minimization completed",
-      SHOW_TIMESTAMP,
-      HIDE_FOOTER
-    )
+  // Unlike child-mmu-request, getReportsExtended reaches the parent and all
+  // memory-reporting children, including GPU, RDD and utility processes.
+  gMgr.getReportsExtended(
+    () => {},
+    null,
+    () =>
+      updateMainAndFooter(
+        "Memory minimization completed",
+        SHOW_TIMESTAMP,
+        HIDE_FOOTER
+      ),
+    null,
+    gAnonymize.checked,
+    true,
+    ""
+  );
+}
+
+function doDefrag() {
+  gMgr.getReportsExtended(
+    () => {},
+    null,
+    () => {
+      Services.obs.notifyObservers(null, "memory-defragment");
+      updateMainAndFooter(
+        "Defragmentation completed",
+        SHOW_TIMESTAMP,
+        HIDE_FOOTER
+      );
+    },
+    null,
+    gAnonymize.checked,
+    true,
+    ""
+  );
+}
+
+function doRestartGpuProcess() {
+  window.windowUtils.terminateGPUProcess();
+  updateMainAndFooter(
+    "GPU process restart requested",
+    SHOW_TIMESTAMP,
+    HIDE_FOOTER
   );
 }
 

@@ -116,6 +116,7 @@ ProcInfoPromise::ResolveOrRejectValue GetProcInfoSync(
         info.memory =
             (p.p_vm_tsize + p.p_vm_dsize + p.p_vm_ssize) * getpagesize();
 #endif
+        info.memoryWorkingSet = info.memory;
 
       } else {
         // This is one of its threads.

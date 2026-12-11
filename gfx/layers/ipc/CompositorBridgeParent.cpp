@@ -1314,6 +1314,9 @@ void CompositorBridgeParent::NotifyMemoryPressure() {
       api->NotifyMemoryPressure();
     }
   }
+  if (mAsyncImageManager) {
+    mAsyncImageManager->SweepDestroyedPipelines();
+  }
 }
 
 void CompositorBridgeParent::AccumulateMemoryReport(wr::MemoryReport* aReport) {

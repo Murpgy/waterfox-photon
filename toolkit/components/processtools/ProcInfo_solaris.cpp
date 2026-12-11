@@ -77,6 +77,7 @@ ProcInfoPromise::ResolveOrRejectValue GetProcInfoSync(
     info.cpuTime =
         psinfo.pr_time.tv_sec * 1'000'000'000u + psinfo.pr_time.tv_nsec;
     info.memory = psinfo.pr_rssize * 1024;
+    info.memoryWorkingSet = psinfo.pr_rssize * 1024;
 
     // Extra info
     info.pid = request.pid;

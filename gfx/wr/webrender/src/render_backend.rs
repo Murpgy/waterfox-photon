@@ -1021,7 +1021,14 @@ impl RenderBackend {
                     );
                 }
             } else {
-                // The document was removed while we were building it, skip it.
+                // The document was removed while we were building it. The
+                // compositor still owns the pipeline texture holders, so make
+                // sure their removals reach it before dropping the transaction.
+                if !txn.removed_pipelines.is_empty() {
+                    let mut info = PipelineInfo::default();
+                    info.removed_pipelines = std::mem::take(&mut txn.removed_pipelines);
+                    let _ = self.result_tx.send(ResultMsg::PublishPipelineInfo(info));
+                }
                 // TODO: we might want to just ensure that removed documents are
                 // always forwarded to the scene builder thread to avoid this case.
                 if let Some(ref tx) = result_tx {

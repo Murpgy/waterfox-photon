@@ -21,6 +21,7 @@
 #include "mozilla/webrender/RenderThread.h"
 #include "mozilla/webrender/WebRenderAPI.h"
 #include "mozilla/webrender/WebRenderTypes.h"
+#include "nsTArray.h"
 
 namespace mozilla {
 namespace layers {
@@ -715,7 +716,7 @@ void AsyncImagePipelineManager::ProcessPipelineUpdates() {
       ProcessPipelineRendered(epoch.pipeline_id, epoch.epoch, update.first);
     }
     for (auto& removedPipeline : info.removed_pipelines) {
-      ProcessPipelineRemoved(removedPipeline, update.first);
+      ProcessPipelineRemoved(removedPipeline.pipeline_id, update.first);
     }
   }
   CheckForTextureHostsNotUsedByGPU();
@@ -791,13 +792,12 @@ void AsyncImagePipelineManager::ProcessPipelineRendered(
 }
 
 void AsyncImagePipelineManager::ProcessPipelineRemoved(
-    const wr::RemovedPipeline& aRemovedPipeline,
-    wr::RenderedFrameId aRenderedFrameId) {
+    const wr::PipelineId& aPipelineId, wr::RenderedFrameId aRenderedFrameId) {
   if (mDestroyed) {
     return;
   }
   if (auto entry = mPipelineTexturesHolders.Lookup(
-          wr::AsUint64(aRemovedPipeline.pipeline_id))) {
+          wr::AsUint64(aPipelineId))) {
     const auto& holder = entry.Data();
     if (holder->mDestroyedEpoch.isSome()) {
       if (!holder->mTextureHostsUntilRenderCompleted.empty()) {
@@ -816,6 +816,32 @@ void AsyncImagePipelineManager::ProcessPipelineRemoved(
     // If mDestroyedEpoch contains nothing it means we reused the same pipeline
     // id (probably because we moved the tab to another window). In this case we
     // need to keep the holder.
+  }
+}
+
+void AsyncImagePipelineManager::SweepDestroyedPipelines() {
+  if (!CompositorThreadHolder::IsInCompositorThread()) {
+    layers::CompositorThread()->Dispatch(
+        NewRunnableMethod("SweepDestroyedPipelines", this,
+                          &AsyncImagePipelineManager::SweepDestroyedPipelines));
+    return;
+  }
+
+  if (mDestroyed) {
+    return;
+  }
+
+  AutoTArray<wr::PipelineId, 8> destroyed;
+  for (auto iter = mPipelineTexturesHolders.Iter(); !iter.Done();
+       iter.Next()) {
+    auto* holder = iter.Data();
+    if (!holder->mWrBridge && holder->mDestroyedEpoch.isSome()) {
+      destroyed.AppendElement(wr::AsPipelineId(iter.Key()));
+    }
+  }
+
+  for (const auto& pipelineId : destroyed) {
+    ProcessPipelineRemoved(pipelineId, mLastCompletedFrameId);
   }
 }
 

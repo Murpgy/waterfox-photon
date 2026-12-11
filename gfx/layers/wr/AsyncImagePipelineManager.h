@@ -110,6 +110,10 @@ class AsyncImagePipelineManager final {
   bool HasPipeline(const wr::PipelineId& aPipelineId) const {
     return mPipelineTexturesHolders.Contains(wr::AsUint64(aPipelineId));
   }
+  // Release texture holders for pipelines whose bridge has already gone away.
+  // Normally ProcessPipelineRemoved does this, but its notification can be
+  // dropped if the document was deleted before the transaction was processed.
+  void SweepDestroyedPipelines();
   void RemoveAsyncImagePipeline(const wr::PipelineId& aPipelineId,
                                 AsyncImagePipelineOps* aPendingOps,
                                 wr::TransactionBuilder& aTxn);
@@ -163,7 +167,7 @@ class AsyncImagePipelineManager final {
   void ProcessPipelineRendered(const wr::PipelineId& aPipelineId,
                                const wr::Epoch& aEpoch,
                                wr::RenderedFrameId aRenderedFrameId);
-  void ProcessPipelineRemoved(const wr::RemovedPipeline& aRemovedPipeline,
+  void ProcessPipelineRemoved(const wr::PipelineId& aPipelineId,
                               wr::RenderedFrameId aRenderedFrameId);
 
   wr::Epoch GetNextImageEpoch();

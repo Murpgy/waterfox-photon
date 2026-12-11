@@ -32,6 +32,7 @@ about-processes-profile-process =
 
 about-processes-column-name = Name
 about-processes-column-memory-resident = Memory
+about-processes-column-memory-working-set = Working set
 about-processes-column-cpu-total = CPU
 
 ## Process names

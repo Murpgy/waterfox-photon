@@ -39,9 +39,10 @@ body {
 }
 tr {
   display: grid;
-  /* Flexible width for the name column, 15% width for the memory and CPU column,
-   * then fixed width (16px icon + 2*10px margin) for the actions column. */
-  grid-template-columns: 1fr 15% 15% 36px;
+  /* Flexible width for the name column, 15% width for the memory, CPU and
+   * working set columns, then fixed width (16px icon + 2*10px margin) for the
+   * actions column. */
+  grid-template-columns: 1fr 15% 15% 15% 36px;
   grid-auto-rows: 2em;
   width: 100%;
 }
@@ -174,10 +175,10 @@ tr[selected] > td {
   color: var(--text-color-list-item-hover);
 }
 
-/* Tab names and thread summary text can extend into memory and CPU columns. */
+/* Tab names and thread summary text can extend into the memory columns. */
 .window > :first-child,
 .thread-summary > :first-child {
-  grid-column: 1 / 4;
+  grid-column: 1 / 5;
 }
 
 /* Thread names can extend into the memory column. */
