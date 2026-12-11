@@ -48,6 +48,9 @@ jobs:
         shell: bash
         run: |
           cat > .mozconfig <<'EOF'
+          if [ -n "${SCCACHE_PATH:-}" ]; then
+            export PATH="$(dirname "$SCCACHE_PATH"):$PATH"
+          fi
           wfx_dev=1
           . "$topsrcdir/waterfox/build/mozconfig.common"
           ac_add_options --disable-tests
@@ -64,6 +67,12 @@ jobs:
       - name: Bootstrap build dependencies
         shell: bash
         run: python3 mach bootstrap --application-choice=browser
+
+      - name: Prefer action sccache over bootstrap copy
+        shell: bash
+        run: |
+          rm -f "$HOME/.mozbuild/sccache/sccache"
+          echo "$(dirname "${SCCACHE_PATH}")" >> "$GITHUB_PATH"
 
       - name: Fetch pinned clang
         shell: bash
