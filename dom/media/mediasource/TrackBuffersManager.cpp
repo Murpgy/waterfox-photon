@@ -806,12 +806,13 @@ bool TrackBuffersManager::EnsureSpillFile() {
   if (!mSpillFile || !mSpillLimit) {
     return false;
   }
-  nsAutoCString path;
-  if (NS_FAILED(mSpillFile->GetNativePath(path))) {
+  nsAutoString path;
+  if (NS_FAILED(mSpillFile->GetPath(path))) {
     return false;
   }
-  mSpillFD =
-      PR_Open(path.get(), PR_RDWR | PR_CREATE_FILE | PR_TRUNCATE, 0600);
+  NS_ConvertUTF16toUTF8 pathUtf8(path);
+  mSpillFD = PR_Open(pathUtf8.get(), PR_RDWR | PR_CREATE_FILE | PR_TRUNCATE,
+                     0600);
   return !!mSpillFD;
 }
 
