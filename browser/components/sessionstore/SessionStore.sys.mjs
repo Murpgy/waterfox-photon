@@ -60,7 +60,6 @@ const OBSERVING = [
   "browsing-context-did-set-embedder",
   "browsing-context-discarded",
   "browser-shutdown-tabstate-updated",
-  "memory-defragment",
 ];
 
 // XUL Window properties to (re)store
@@ -1655,9 +1654,6 @@ var SessionStoreInternal = {
       case "idle-daily":
         this.onIdleDaily();
         this._notifyOfClosedObjectsChange();
-        break;
-      case "memory-defragment":
-        this.trimClosedData();
         break;
       case "clear-origin-attributes-data": {
         let userContextId = 0;
@@ -3917,20 +3913,6 @@ var SessionStoreInternal = {
       Object.keys(this._windows).map(key => this._windows[key].closedGroups)
     );
 
-    this._notifyOfClosedObjectsChange();
-  },
-
-  trimClosedData() {
-    for (let winData of Object.values(this._windows)) {
-      winData._closedTabs?.splice(0);
-      winData.closedGroups?.splice(0);
-    }
-    for (let winData of this._closedWindows) {
-      winData._closedTabs?.splice(0);
-      winData.closedGroups?.splice(0);
-    }
-    this._closedWindows.length = 0;
-    this._closedObjectsChanged = true;
     this._notifyOfClosedObjectsChange();
   },
 
