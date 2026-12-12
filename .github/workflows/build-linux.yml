@@ -1,11 +1,16 @@
 # yaml-language-server: $schema=https://json.schemastore.org/github-workflow.json
 name: Build Linux
 
-# Standalone optimized Linux x64 build. No signing, no release channel, no
-# tests in the binary; the artifact is unsigned and exists to validate that
-# the tree builds at full optimization on GitHub-hosted runners. Dispatches
-# alone via workflow_dispatch; full -j parallelism since Linux ThinLTO links
-# green on ubuntu-latest (proven).
+# PGO + full-LTO optimized Linux x64 build. Uses the shipped release
+# mozconfig (waterfox/build/mozconfig-x86_64-pc-linux-gnu, wfx_pgo=native)
+# with WFX_PRE_RELEASE=1 so release flags apply, and MOZ_AUTOMATION=1 so
+# plain --enable-lto resolves to full LTO (see
+# build/moz.configure/lto-pgo.configure: full LTO by default requires
+# pgo_build + moz_automation on GNU x86_64). MOZ_PGO=1 makes ./mach build
+# run the instrumented build, profileserver run, and final PGO build in one
+# invocation under xvfb. No signing; the artifact is unsigned and exists to
+# validate the tree and ship a dogfood binary at full optimization.
+# Dispatches alone via workflow_dispatch; full -j parallelism.
 on:
   workflow_dispatch:
 
@@ -15,16 +20,19 @@ permissions:
 env:
   MOZ_NOSPAM: "1"
   RUST_TOOLCHAIN: "1.100.1"
+  # Release-profile build through the shipped Waterfox mozconfig.
+  MOZCONFIG: "waterfox/build/mozconfig-x86_64-pc-linux-gnu"
+  WFX_PRE_RELEASE: "1"
+  # Unlocks full-LTO default (requires moz_automation + pgo_build).
+  MOZ_AUTOMATION: "1"
   # sccache with the GitHub Actions cache backend: mozconfig.common picks up
   # --with-ccache=sccache automatically when the binary is on PATH, and
-  # rust.configure routes rustc through it too. First run populates the
-  # cache (no speedup); subsequent runs on a warm cache skip unchanged TUs
-  # entirely, which is how upstream release builds stay under an hour.
+  # rust.configure routes rustc through it too.
   SCCACHE_GHA_ENABLED: "true"
 
 jobs:
   build:
-    name: Optimized build (Linux x64, ThinLTO)
+    name: Optimized build (Linux x64, PGO + full LTO)
     runs-on: ubuntu-24.04
     timeout-minutes: 360
     steps:
@@ -44,25 +52,30 @@ jobs:
         shell: bash
         run: echo "$(dirname "${SCCACHE_PATH}")" >> "$GITHUB_PATH"
 
-      - name: Optimized mozconfig (dev base, thin LTO, -O3, no tests)
+      - name: Show build configuration
         shell: bash
         run: |
-          cat > .mozconfig <<'EOF'
-          if [ -n "${SCCACHE_PATH:-}" ]; then
-            export PATH="$(dirname "$SCCACHE_PATH"):$PATH"
-          fi
-          wfx_dev=1
-          . "$topsrcdir/waterfox/build/mozconfig.common"
-          ac_add_options --disable-tests
-          ac_add_options --enable-lto
-          ac_add_options --enable-optimize="-march=x86-64-v2 -mtune=haswell -O3 -w"
-          EOF
+          echo "MOZCONFIG=$MOZCONFIG"
+          echo "WFX_PRE_RELEASE=$WFX_PRE_RELEASE MOZ_AUTOMATION=$MOZ_AUTOMATION"
+          cat "$MOZCONFIG"
+          rustc --version || true
 
       - name: Install build packages
         shell: bash
         run: |
           sudo apt update
           sudo apt install -y xvfb zstd
+
+      - name: Provision emergency swap (full-LTO link insurance)
+        shell: bash
+        run: |
+          sudo swapoff -a || true
+          sudo rm -f /swapfile
+          (sudo fallocate -l 16G /swapfile || sudo dd if=/dev/zero of=/swapfile bs=1M count=16384 status=none)
+          sudo chmod 600 /swapfile
+          sudo mkswap /swapfile
+          sudo swapon /swapfile
+          free -h
 
       - name: Bootstrap build dependencies
         shell: bash
@@ -82,7 +95,7 @@ jobs:
         shell: bash
         run: rustup default "${RUST_TOOLCHAIN}"
 
-      - name: Optimized build (full parallelism)
+      - name: Optimized build (PGO instrument, profile, rebuild)
         shell: bash
         run: xvfb-run -a --server-args="-screen 0 1280x1024x24" ./mach build
 
