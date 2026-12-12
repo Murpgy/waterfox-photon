@@ -26,6 +26,13 @@ name: Build Windows PGO
 # SIGTERM-killed (exit 143) at -j4 with no swap. Cross-compile jobs cap make
 # at -j1 and provision 24G of swap; slower per-minute, survives the link.
 on:
+  push:
+    branches:
+      - memory-reclaim-ci
+    paths:
+      - ".github/workflows/build-windows-pgo.yml"
+      - "config/config.mk"
+      - "build/moz.configure/lto-pgo.configure"
   workflow_dispatch:
 
 permissions:
