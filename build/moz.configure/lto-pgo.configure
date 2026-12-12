@@ -30,6 +30,10 @@ option(
     choices=("cross",),
     help="Use a generated profile during the build",
 )
+option(
+    env="MOZ_PGO_CPP_ONLY",
+    help="Only apply PGO to C/C++ (skip Rust cross-language PGO)",
+)
 enable_profile_use = depends_if("--enable-profile-use")(lambda _: True)
 
 imply_option("MOZ_PGO", enable_profile_use)
@@ -212,9 +216,18 @@ option(
 set_config("PGO_JARLOG_PATH", depends_if("--with-pgo-jarlog")(lambda p: p))
 
 
-@depends("MOZ_PGO", "--enable-profile-use", "--enable-profile-generate", c_compiler)
-def moz_pgo_rust(pgo, profile_use, profile_generate, c_compiler):
+@depends(
+    "MOZ_PGO",
+    "--enable-profile-use",
+    "--enable-profile-generate",
+    c_compiler,
+    "MOZ_PGO_CPP_ONLY",
+)
+def moz_pgo_rust(pgo, profile_use, profile_generate, c_compiler, cpp_only):
     if not pgo:
+        return
+
+    if cpp_only:
         return
 
     # Enabling PGO through MOZ_PGO only and not --enable* flags.

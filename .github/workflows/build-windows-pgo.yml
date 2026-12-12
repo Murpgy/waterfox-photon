@@ -1,24 +1,23 @@
 # yaml-language-server: $schema=https://json.schemastore.org/github-workflow.json
 name: Build Windows PGO
 
-# Windows x64 PGO + full cross-LTO dogfood build, cross-compiled with
-# clang-cl on ubuntu-latest (same approach as upstream's release stage 1/3).
+# Windows x64 partial-PGO + Thin cross-LTO dogfood build, cross-compiled
+# with clang-cl on ubuntu-latest (same approach as upstream's stage 1/3).
 #
-# REQUIRES A RUNNER WITH MORE THAN 32 GB RAM. The instrumented cross build
-# was observed to exhaust 15 GB RAM + 23 GB swap on a hosted 16 GB runner
-# (exit 143) before finishing, and the final PGO-use + full cross-LTO link
-# is at least as memory-hungry. The workflow checks the runner size and
-# fails immediately on a hosted 16 GB runner instead of burning ~1.5h.
+# Partial PGO keeps the instrumented stage within a 16GB hosted runner:
+# only MOZ_PGO_ALLOWLIST's C/C++ hot directories are instrumented, and Rust
+# cross-PGO is skipped (MOZ_PGO_CPP_ONLY). The full-browser instrumented
+# build previously exhausted 15GB RAM + 23GB swap (exit 143). If the
+# partial build still OOMs, use a runner with >32GB or narrow the list.
+# The PGO-use stage uses Thin cross-LTO; full LTO needs a larger runner.
 #
 # PGO needs three stages because the instrumented binary must run natively:
 #   1. pgo-generate (ubuntu): GEN_PGO=1 instrumented cross build, LTO is
 #      auto-disabled for instrumented builds, so this stage is light.
 #   2. pgo-profile (windows-latest): run build/pgo/profileserver.py against
 #      the instrumented binary natively, upload merged.profdata + en-US.log.
-#   3. pgo-use (ubuntu): USE_PGO=1 cross build with wfx_lto_mode=cross,full
-#      for full cross-language LTO (passed explicitly; the configure
-#      default for full LTO needs MOZ_AUTOMATION, which also enables
-#      automation-only compiler checks this tree is not updated for).
+#   3. pgo-use (ubuntu): USE_PGO=1 cross build with wfx_lto_mode=cross
+#      (Thin cross-LTO) using the partial profile.
 # No signing, no release channel tests in the final binary; the artifact is
 # unsigned. Dispatches alone via workflow_dispatch.
 #
@@ -36,10 +35,12 @@ env:
   MOZ_NOSPAM: "1"
   RUST_TOOLCHAIN: "1.100.1"
   # Release-profile cross build through the Waterfox overlay mozconfig
-  # fragment. wfx_pgo=cross reads GEN_PGO/USE_PGO; wfx_lto_mode=cross,full
-  # selects full cross-language LTO explicitly (the configure default for
-  # full LTO requires MOZ_AUTOMATION, which also enables automation-only
-  # compiler checks this tree is not updated for).
+  # fragment. wfx_pgo=cross reads GEN_PGO/USE_PGO. Partial PGO: only the
+  # C/C++ hot directories below are instrumented; Rust cross-PGO is skipped.
+  # This is the memory-fit experiment for the 16GB hosted runner. Thin
+  # cross-LTO is used for the PGO-use stage; full LTO needs a larger runner.
+  MOZ_PGO_ALLOWLIST: "js/src dom/base dom/bindings dom/canvas dom/media layout gfx netwerk widget xpcom accessible image"
+  MOZ_PGO_CPP_ONLY: "1"
   WFX_PRE_RELEASE: "1"
   WINEDEBUG: "-all"
   # sccache with the GitHub Actions cache backend (see build-linux.yml).
@@ -61,11 +62,11 @@ jobs:
         shell: bash
         run: |
           mem="$(free -g | awk '/^Mem:/{print $2}')"
-          if [ "${mem:-0}" -lt 32 ]; then
-            echo "::error::Windows PGO needs >32GB RAM; this runner has ${mem}GB. Use a larger or self-hosted runner."
+          if [ "${mem:-0}" -lt 16 ]; then
+            echo "::error::Windows partial PGO needs at least 16GB RAM; this runner has ${mem}GB."
             exit 1
           fi
-          echo "Runner memory: ${mem}GB"
+          echo "Runner memory: ${mem}GB (partial PGO, C++ hot paths only)"
 
       - name: Checkout
         uses: actions/checkout@v4
@@ -89,7 +90,7 @@ jobs:
           cat > .mozconfig <<'EOF'
           wfx_target=x86_64-pc-windows-msvc
           wfx_cross_build=1
-          wfx_lto_mode=cross,full
+          wfx_lto_mode=cross
           wfx_optimize="-clang:-march=x86-64-v2 -clang:-mtune=haswell -clang:-O3 -w"
           wfx_rustflags="-Ctarget-cpu=x86-64-v2 -Ztune-cpu=x86-64-v3"
           wfx_rustc_bootstrap=1
@@ -226,13 +227,13 @@ jobs:
             en-US.log
 
   pgo-use:
-    name: Optimized build (Windows x64, PGO + full cross-LTO)
+    name: Optimized build (Windows x64, PGO + Thin cross-LTO)
     needs:
       - pgo-profile
     runs-on: ubuntu-24.04
     timeout-minutes: 360
     env:
-      # Fully serial compilation (see pgo-generate); full cross-LTO link is
+      # Fully serial compilation (see pgo-generate); Thin cross-LTO link is
       # the heaviest step and runs alone at -j1 with 24G swap.
       CARGO_BUILD_JOBS: "1"
       MOZ_MAKE_FLAGS: "-j1"
@@ -253,13 +254,13 @@ jobs:
         shell: bash
         run: echo "$(dirname "${SCCACHE_PATH}")" >> "$GITHUB_PATH"
 
-      - name: Optimized mozconfig (release base, PGO use, full cross-LTO)
+      - name: Optimized mozconfig (release base, PGO use, Thin cross-LTO)
         shell: bash
         run: |
           cat > .mozconfig <<'EOF'
           wfx_target=x86_64-pc-windows-msvc
           wfx_cross_build=1
-          wfx_lto_mode=cross,full
+          wfx_lto_mode=cross
           wfx_optimize="-clang:-march=x86-64-v2 -clang:-mtune=haswell -clang:-O3 -w"
           wfx_rustflags="-Ctarget-cpu=x86-64-v2 -Ztune-cpu=x86-64-v3"
           wfx_rustc_bootstrap=1
@@ -322,7 +323,7 @@ jobs:
           name: windows-pgo-profile
           path: ${{ github.workspace }}
 
-      - name: Optimized build (PGO use + full cross-LTO)
+      - name: Optimized build (PGO use + Thin cross-LTO)
         shell: bash
         env:
           USE_PGO: "1"

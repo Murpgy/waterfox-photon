@@ -122,6 +122,19 @@ ifdef CPP_UNIT_TESTS
 NO_PROFILE_GUIDED_OPTIMIZE = 1
 endif
 
+# Optional partial-PGO allowlist. When MOZ_PGO_ALLOWLIST is set, only the
+# listed source directories (relative to topsrcdir, including subdirectories)
+# receive profile-generate/profile-use flags. This keeps instrumented builds
+# within memory limits; the profile simply has no records for other dirs.
+ifneq (,$(strip $(MOZ_PGO_ALLOWLIST)))
+ifneq (,$(strip $(relativesrcdir)))
+pgo_allow_patterns := $(foreach dir,$(MOZ_PGO_ALLOWLIST),$(dir)/%)
+ifeq (,$(filter $(pgo_allow_patterns),$(relativesrcdir)/))
+NO_PROFILE_GUIDED_OPTIMIZE = 1
+endif
+endif
+endif
+
 # Enable profile-based feedback
 ifdef MOZ_PROFILE_GENERATE
 ifneq (1,$(NO_PROFILE_GUIDED_OPTIMIZE))
