@@ -146,7 +146,11 @@ jobs:
         run: |
           export LLVM_PROFDATA="$HOME/.mozbuild/clang-23/bin/llvm-profdata"
           export JARLOG_FILE=en-US.log
-          binary="$(find obj-* -path '*/dist/waterfox/waterfox' -type f | head -n 1)"
+          binary="$(find obj-* -path '*/dist/bin/waterfox' | head -n 1)"
+          if [ -z "$binary" ]; then
+            binary="$(find obj-* -type f -name waterfox | head -n 1)"
+          fi
+          echo "Binary: $binary"
           test -x "$binary"
           xvfb-run -a --server-args="-screen 0 1280x1024x24" \
             python3 mach python build/pgo/profileserver.py --binary "$binary"
