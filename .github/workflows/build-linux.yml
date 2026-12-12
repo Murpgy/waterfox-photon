@@ -1,18 +1,25 @@
 # yaml-language-server: $schema=https://json.schemastore.org/github-workflow.json
 name: Build Linux
 
-# PGO + full-LTO optimized Linux x64 build. Uses the Waterfox overlay
-# mozconfig fragment (waterfox/build/mozconfig.common) with wfx_pgo=native
-# and wfx_lto_mode=full, plus WFX_PRE_RELEASE=1 so release flags apply.
-# (Full LTO is passed explicitly because the configure default for it
-# requires MOZ_AUTOMATION, which also enables automation-only compiler
-# checks this tree is not updated for.) MOZ_PGO=1 makes ./mach build run
-# run the instrumented build, profileserver run, and final PGO build in one
-# invocation under xvfb. No signing; the artifact is unsigned and exists to
-# validate the tree and ship a dogfood binary at full optimization.
-# Dispatches alone via workflow_dispatch; full -j parallelism.
+# Two-stage PGO + full-LTO Linux x64 build.
+#
+# 1. pgo-profile: builds an instrumented binary, runs profileserver.py under
+#    xvfb, and saves merged.profdata + en-US.log to the Actions cache under
+#    pgo-linux-x64-<profile_version>. If the cache is already present the job
+#    skips generation and succeeds immediately.
+# 2. build: restores the cached profile, fails hard if it is missing, then
+#    builds with --enable-profile-use and explicit full LTO.
+#
+# Separate jobs reset the runner between the instrumented build and the
+# full-LTO link, which is what the previous single-job PGO run could not
+# survive on a 16GB hosted runner. No signing; the artifact is unsigned.
 on:
   workflow_dispatch:
+    inputs:
+      profile_version:
+        description: "PGO profile cache version (bump to regenerate)"
+        required: false
+        default: "1"
 
 permissions:
   contents: read
@@ -20,25 +27,149 @@ permissions:
 env:
   MOZ_NOSPAM: "1"
   RUST_TOOLCHAIN: "1.100.1"
-  # Release-profile build through the Waterfox overlay mozconfig fragment.
-  # wfx_pgo=native makes MOZ_PGO=1 run instrument/profile/rebuild in one
-  # mach invocation; wfx_lto_mode=full selects full LTO explicitly (the
-  # configure default for full LTO requires MOZ_AUTOMATION, which also
-  # enables automation-only compiler checks this tree is not updated for).
-  WFX_PRE_RELEASE: "1"
-  # sccache with the GitHub Actions cache backend: mozconfig.common picks up
-  # --with-ccache=sccache automatically when the binary is on PATH, and
-  # rust.configure routes rustc through it too.
+  # sccache with the GitHub Actions cache backend.
   SCCACHE_GHA_ENABLED: "true"
 
 jobs:
+  pgo-profile:
+    name: PGO profile (Linux x64)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 240
+    outputs:
+      cache-hit: ${{ steps.pgo-cache.outputs.cache-hit }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Restore PGO profile
+        id: pgo-cache
+        uses: actions/cache/restore@v4
+        with:
+          path: pgo-profile
+          key: pgo-linux-x64-${{ inputs.profile_version }}
+
+      - name: Skip when profile is cached
+        if: steps.pgo-cache.outputs.cache-hit == 'true'
+        run: echo "PGO profile already cached; skipping generation."
+
+      - name: Initialize l10n submodule over HTTPS
+        if: steps.pgo-cache.outputs.cache-hit != 'true'
+        shell: bash
+        run: |
+          git config --global url."https://github.com/".insteadOf "git@github.com:"
+          git submodule update --init waterfox/browser/locales
+
+      - name: Install sccache
+        if: steps.pgo-cache.outputs.cache-hit != 'true'
+        uses: mozilla-actions/sccache-action@9e7fa8a12102821edf02ca5dbea1acd0f89a2696 # v0.0.10
+
+      - name: Put sccache on PATH
+        if: steps.pgo-cache.outputs.cache-hit != 'true'
+        shell: bash
+        run: echo "$(dirname "${SCCACHE_PATH}")" >> "$GITHUB_PATH"
+
+      - name: Install build packages
+        if: steps.pgo-cache.outputs.cache-hit != 'true'
+        shell: bash
+        run: |
+          sudo apt update
+          sudo apt install -y xvfb zstd
+
+      - name: Bootstrap build dependencies
+        if: steps.pgo-cache.outputs.cache-hit != 'true'
+        shell: bash
+        run: python3 mach bootstrap --application-choice=browser
+
+      - name: Prefer action sccache over bootstrap copy
+        if: steps.pgo-cache.outputs.cache-hit != 'true'
+        shell: bash
+        run: |
+          rm -f "$HOME/.mozbuild/sccache/sccache"
+          echo "$(dirname "${SCCACHE_PATH}")" >> "$GITHUB_PATH"
+
+      - name: Fetch pinned clang
+        if: steps.pgo-cache.outputs.cache-hit != 'true'
+        shell: bash
+        run: scripts/fetch-clang-23.sh
+
+      - name: Pin Rust toolchain
+        if: steps.pgo-cache.outputs.cache-hit != 'true'
+        shell: bash
+        run: rustup default "${RUST_TOOLCHAIN}"
+
+      - name: Instrumented mozconfig
+        if: steps.pgo-cache.outputs.cache-hit != 'true'
+        shell: bash
+        run: |
+          cat > .mozconfig <<'EOF'
+          wfx_target=x86_64-pc-linux-gnu
+          wfx_cross_build=
+          wfx_lto_mode=
+          wfx_optimize="-march=x86-64-v2 -mtune=haswell -O3 -w"
+          wfx_rustflags="-Ctarget-cpu=x86-64-v2 -Ztune-cpu=x86-64-v3"
+          wfx_rustc_bootstrap=1
+          wfx_pgo=
+          export WFX_PRE_RELEASE=1
+          . "$topsrcdir/waterfox/build/mozconfig.common"
+          ac_add_options --enable-profile-generate
+          EOF
+          cat .mozconfig
+
+      - name: Build instrumented binary
+        if: steps.pgo-cache.outputs.cache-hit != 'true'
+        shell: bash
+        run: ./mach build
+
+      - name: Run PGO profile
+        if: steps.pgo-cache.outputs.cache-hit != 'true'
+        shell: bash
+        run: |
+          export LLVM_PROFDATA="$HOME/.mozbuild/clang-23/bin/llvm-profdata"
+          export JARLOG_FILE=en-US.log
+          binary="$(find obj-* -path '*/dist/waterfox/waterfox' -type f | head -n 1)"
+          test -x "$binary"
+          xvfb-run -a --server-args="-screen 0 1280x1024x24" \
+            python3 mach python build/pgo/profileserver.py --binary "$binary"
+          test -s merged.profdata
+
+      - name: Stage profile for cache
+        if: steps.pgo-cache.outputs.cache-hit != 'true'
+        shell: bash
+        run: |
+          mkdir -p pgo-profile
+          cp merged.profdata pgo-profile/merged.profdata
+          cp en-US.log pgo-profile/en-US.log
+
+      - name: Save PGO profile
+        if: steps.pgo-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: pgo-profile
+          key: pgo-linux-x64-${{ inputs.profile_version }}
+
   build:
     name: Optimized build (Linux x64, PGO + full LTO)
+    needs: pgo-profile
     runs-on: ubuntu-24.04
     timeout-minutes: 360
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+
+      - name: Restore PGO profile
+        id: pgo-cache
+        uses: actions/cache/restore@v4
+        with:
+          path: pgo-profile
+          key: pgo-linux-x64-${{ inputs.profile_version }}
+
+      - name: Fail when PGO profile is unavailable
+        if: steps.pgo-cache.outputs.cache-hit != 'true'
+        shell: bash
+        run: |
+          echo "::error::PGO profile cache pgo-linux-x64-${{ inputs.profile_version }} is missing."
+          echo "Run the pgo-profile job first (or re-run this workflow)."
+          exit 1
 
       - name: Initialize l10n submodule over HTTPS
         shell: bash
@@ -53,35 +184,26 @@ jobs:
         shell: bash
         run: echo "$(dirname "${SCCACHE_PATH}")" >> "$GITHUB_PATH"
 
-      - name: Optimized mozconfig (release base, PGO native, full LTO)
+      - name: Free disk space
         shell: bash
         run: |
-          cat > .mozconfig <<'EOF'
-          wfx_target=x86_64-pc-linux-gnu
-          wfx_cross_build=
-          wfx_lto_mode=full
-          wfx_optimize="-march=x86-64-v2 -mtune=haswell -O3 -w"
-          wfx_rustflags="-Ctarget-cpu=x86-64-v2 -Ztune-cpu=x86-64-v3"
-          wfx_rustc_bootstrap=1
-          wfx_pgo=native
-          export WFX_PRE_RELEASE=1
-          . "$topsrcdir/waterfox/build/mozconfig.common"
-          EOF
-          cat .mozconfig
-          rustc --version || true
+          df -h / | tail -n 1
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL 2>/dev/null || true
+          sudo apt-get clean
+          df -h / | tail -n 1
 
       - name: Install build packages
         shell: bash
         run: |
           sudo apt update
-          sudo apt install -y xvfb zstd
+          sudo apt install -y zstd
 
       - name: Provision emergency swap (full-LTO link insurance)
         shell: bash
         run: |
           sudo swapoff -a || true
           sudo rm -f /swapfile
-          (sudo fallocate -l 16G /swapfile || sudo dd if=/dev/zero of=/swapfile bs=1M count=16384 status=none)
+          (sudo fallocate -l 24G /swapfile || sudo dd if=/dev/zero of=/swapfile bs=1M count=24576 status=none)
           sudo chmod 600 /swapfile
           sudo mkswap /swapfile
           sudo swapon /swapfile
@@ -101,13 +223,32 @@ jobs:
         shell: bash
         run: scripts/fetch-clang-23.sh
 
-      - name: Pin Rust toolchain (upstream release toolchain)
+      - name: Pin Rust toolchain
         shell: bash
         run: rustup default "${RUST_TOOLCHAIN}"
 
-      - name: Optimized build (PGO instrument, profile, rebuild)
+      - name: PGO-use mozconfig (full LTO)
         shell: bash
-        run: xvfb-run -a --server-args="-screen 0 1280x1024x24" ./mach build
+        run: |
+          cat > .mozconfig <<'EOF'
+          wfx_target=x86_64-pc-linux-gnu
+          wfx_cross_build=
+          wfx_lto_mode=full
+          wfx_optimize="-march=x86-64-v2 -mtune=haswell -O3 -w"
+          wfx_rustflags="-Ctarget-cpu=x86-64-v2 -Ztune-cpu=x86-64-v3"
+          wfx_rustc_bootstrap=1
+          wfx_pgo=
+          export WFX_PRE_RELEASE=1
+          . "$topsrcdir/waterfox/build/mozconfig.common"
+          ac_add_options --enable-profile-use
+          ac_add_options --with-pgo-profile-path="$topsrcdir/pgo-profile/merged.profdata"
+          ac_add_options --with-pgo-jarlog="$topsrcdir/pgo-profile/en-US.log"
+          EOF
+          cat .mozconfig
+
+      - name: Optimized build (PGO use + full LTO)
+        shell: bash
+        run: ./mach build
 
       - name: Package
         shell: bash
