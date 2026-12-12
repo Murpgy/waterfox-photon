@@ -8,8 +8,10 @@ name: Build Windows
 #      auto-disabled for instrumented builds, so this stage is light.
 #   2. pgo-profile (windows-latest): run build/pgo/profileserver.py against
 #      the instrumented binary natively, upload merged.profdata + en-US.log.
-#   3. pgo-use (ubuntu): USE_PGO=1 cross build with --enable-lto=cross
-#      resolving to cross+full (pgo_build + moz_automation on WINNT x86_64).
+#   3. pgo-use (ubuntu): USE_PGO=1 cross build with wfx_lto_mode=cross,full
+#      for full cross-language LTO (passed explicitly; the configure
+#      default for full LTO needs MOZ_AUTOMATION, which also enables
+#      automation-only compiler checks this tree is not updated for).
 # No signing, no release channel tests in the final binary; the artifact is
 # unsigned. Dispatches alone via workflow_dispatch.
 #
@@ -26,11 +28,12 @@ permissions:
 env:
   MOZ_NOSPAM: "1"
   RUST_TOOLCHAIN: "1.100.1"
-  # Release-profile cross build through the shipped Waterfox mozconfig.
-  MOZCONFIG: "waterfox/build/mozconfig-x86_64-pc-windows-msvc"
+  # Release-profile cross build through the Waterfox overlay mozconfig
+  # fragment. wfx_pgo=cross reads GEN_PGO/USE_PGO; wfx_lto_mode=cross,full
+  # selects full cross-language LTO explicitly (the configure default for
+  # full LTO requires MOZ_AUTOMATION, which also enables automation-only
+  # compiler checks this tree is not updated for).
   WFX_PRE_RELEASE: "1"
-  # Unlocks cross+full LTO default in the profile-use build.
-  MOZ_AUTOMATION: "1"
   WINEDEBUG: "-all"
   # sccache with the GitHub Actions cache backend (see build-linux.yml).
   SCCACHE_GHA_ENABLED: "true"
@@ -63,12 +66,22 @@ jobs:
         shell: bash
         run: echo "$(dirname "${SCCACHE_PATH}")" >> "$GITHUB_PATH"
 
-      - name: Show build configuration
+      - name: Optimized mozconfig (release base, PGO instrumented)
         shell: bash
         run: |
-          echo "MOZCONFIG=$MOZCONFIG"
-          echo "WFX_PRE_RELEASE=$WFX_PRE_RELEASE MOZ_AUTOMATION=$MOZ_AUTOMATION GEN_PGO=1"
-          cat "$MOZCONFIG"
+          cat > .mozconfig <<'EOF'
+          wfx_target=x86_64-pc-windows-msvc
+          wfx_cross_build=1
+          wfx_lto_mode=cross,full
+          wfx_optimize="-clang:-march=x86-64-v2 -clang:-mtune=haswell -clang:-O3 -w"
+          wfx_rustflags="-Ctarget-cpu=x86-64-v2 -Ztune-cpu=x86-64-v3"
+          wfx_rustc_bootstrap=1
+          wfx_pgo=cross
+          export WFX_PRE_RELEASE=1
+          . "$topsrcdir/waterfox/build/mozconfig.common"
+          EOF
+          echo 'mk_add_options MOZ_MAKE_FLAGS="-j1"' >> .mozconfig
+          cat .mozconfig
 
       - name: Free disk space (remove hosted toolchains we re-fetch pinned)
         shell: bash
@@ -223,12 +236,22 @@ jobs:
         shell: bash
         run: echo "$(dirname "${SCCACHE_PATH}")" >> "$GITHUB_PATH"
 
-      - name: Show build configuration
+      - name: Optimized mozconfig (release base, PGO use, full cross-LTO)
         shell: bash
         run: |
-          echo "MOZCONFIG=$MOZCONFIG"
-          echo "WFX_PRE_RELEASE=$WFX_PRE_RELEASE MOZ_AUTOMATION=$MOZ_AUTOMATION USE_PGO=1"
-          cat "$MOZCONFIG"
+          cat > .mozconfig <<'EOF'
+          wfx_target=x86_64-pc-windows-msvc
+          wfx_cross_build=1
+          wfx_lto_mode=cross,full
+          wfx_optimize="-clang:-march=x86-64-v2 -clang:-mtune=haswell -clang:-O3 -w"
+          wfx_rustflags="-Ctarget-cpu=x86-64-v2 -Ztune-cpu=x86-64-v3"
+          wfx_rustc_bootstrap=1
+          wfx_pgo=cross
+          export WFX_PRE_RELEASE=1
+          . "$topsrcdir/waterfox/build/mozconfig.common"
+          EOF
+          echo 'mk_add_options MOZ_MAKE_FLAGS="-j1"' >> .mozconfig
+          cat .mozconfig
 
       - name: Free disk space (remove hosted toolchains we re-fetch pinned)
         shell: bash

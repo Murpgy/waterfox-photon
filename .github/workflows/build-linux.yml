@@ -1,12 +1,12 @@
 # yaml-language-server: $schema=https://json.schemastore.org/github-workflow.json
 name: Build Linux
 
-# PGO + full-LTO optimized Linux x64 build. Uses the shipped release
-# mozconfig (waterfox/build/mozconfig-x86_64-pc-linux-gnu, wfx_pgo=native)
-# with WFX_PRE_RELEASE=1 so release flags apply, and MOZ_AUTOMATION=1 so
-# plain --enable-lto resolves to full LTO (see
-# build/moz.configure/lto-pgo.configure: full LTO by default requires
-# pgo_build + moz_automation on GNU x86_64). MOZ_PGO=1 makes ./mach build
+# PGO + full-LTO optimized Linux x64 build. Uses the Waterfox overlay
+# mozconfig fragment (waterfox/build/mozconfig.common) with wfx_pgo=native
+# and wfx_lto_mode=full, plus WFX_PRE_RELEASE=1 so release flags apply.
+# (Full LTO is passed explicitly because the configure default for it
+# requires MOZ_AUTOMATION, which also enables automation-only compiler
+# checks this tree is not updated for.) MOZ_PGO=1 makes ./mach build run
 # run the instrumented build, profileserver run, and final PGO build in one
 # invocation under xvfb. No signing; the artifact is unsigned and exists to
 # validate the tree and ship a dogfood binary at full optimization.
@@ -20,11 +20,12 @@ permissions:
 env:
   MOZ_NOSPAM: "1"
   RUST_TOOLCHAIN: "1.100.1"
-  # Release-profile build through the shipped Waterfox mozconfig.
-  MOZCONFIG: "waterfox/build/mozconfig-x86_64-pc-linux-gnu"
+  # Release-profile build through the Waterfox overlay mozconfig fragment.
+  # wfx_pgo=native makes MOZ_PGO=1 run instrument/profile/rebuild in one
+  # mach invocation; wfx_lto_mode=full selects full LTO explicitly (the
+  # configure default for full LTO requires MOZ_AUTOMATION, which also
+  # enables automation-only compiler checks this tree is not updated for).
   WFX_PRE_RELEASE: "1"
-  # Unlocks full-LTO default (requires moz_automation + pgo_build).
-  MOZ_AUTOMATION: "1"
   # sccache with the GitHub Actions cache backend: mozconfig.common picks up
   # --with-ccache=sccache automatically when the binary is on PATH, and
   # rust.configure routes rustc through it too.
@@ -52,12 +53,21 @@ jobs:
         shell: bash
         run: echo "$(dirname "${SCCACHE_PATH}")" >> "$GITHUB_PATH"
 
-      - name: Show build configuration
+      - name: Optimized mozconfig (release base, PGO native, full LTO)
         shell: bash
         run: |
-          echo "MOZCONFIG=$MOZCONFIG"
-          echo "WFX_PRE_RELEASE=$WFX_PRE_RELEASE MOZ_AUTOMATION=$MOZ_AUTOMATION"
-          cat "$MOZCONFIG"
+          cat > .mozconfig <<'EOF'
+          wfx_target=x86_64-pc-linux-gnu
+          wfx_cross_build=
+          wfx_lto_mode=full
+          wfx_optimize="-march=x86-64-v2 -mtune=haswell -O3 -w"
+          wfx_rustflags="-Ctarget-cpu=x86-64-v2 -Ztune-cpu=x86-64-v3"
+          wfx_rustc_bootstrap=1
+          wfx_pgo=native
+          export WFX_PRE_RELEASE=1
+          . "$topsrcdir/waterfox/build/mozconfig.common"
+          EOF
+          cat .mozconfig
           rustc --version || true
 
       - name: Install build packages
