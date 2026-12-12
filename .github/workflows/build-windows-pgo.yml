@@ -1,0 +1,349 @@
+# yaml-language-server: $schema=https://json.schemastore.org/github-workflow.json
+name: Build Windows PGO
+
+# Windows x64 PGO + full cross-LTO dogfood build, cross-compiled with
+# clang-cl on ubuntu-latest (same approach as upstream's release stage 1/3).
+#
+# REQUIRES A RUNNER WITH MORE THAN 32 GB RAM. The instrumented cross build
+# was observed to exhaust 15 GB RAM + 23 GB swap on a hosted 16 GB runner
+# (exit 143) before finishing, and the final PGO-use + full cross-LTO link
+# is at least as memory-hungry. The workflow checks the runner size and
+# fails immediately on a hosted 16 GB runner instead of burning ~1.5h.
+#
+# PGO needs three stages because the instrumented binary must run natively:
+#   1. pgo-generate (ubuntu): GEN_PGO=1 instrumented cross build, LTO is
+#      auto-disabled for instrumented builds, so this stage is light.
+#   2. pgo-profile (windows-latest): run build/pgo/profileserver.py against
+#      the instrumented binary natively, upload merged.profdata + en-US.log.
+#   3. pgo-use (ubuntu): USE_PGO=1 cross build with wfx_lto_mode=cross,full
+#      for full cross-language LTO (passed explicitly; the configure
+#      default for full LTO needs MOZ_AUTOMATION, which also enables
+#      automation-only compiler checks this tree is not updated for).
+# No signing, no release channel tests in the final binary; the artifact is
+# unsigned. Dispatches alone via workflow_dispatch.
+#
+# Memory hardening (learned the hard way): the Windows cross link runs
+# clang-cl + Wine + rustc + lld-link concurrently and the hosted runner was
+# SIGTERM-killed (exit 143) at -j4 with no swap. Cross-compile jobs cap make
+# at -j1 and provision 24G of swap; slower per-minute, survives the link.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  MOZ_NOSPAM: "1"
+  RUST_TOOLCHAIN: "1.100.1"
+  # Release-profile cross build through the Waterfox overlay mozconfig
+  # fragment. wfx_pgo=cross reads GEN_PGO/USE_PGO; wfx_lto_mode=cross,full
+  # selects full cross-language LTO explicitly (the configure default for
+  # full LTO requires MOZ_AUTOMATION, which also enables automation-only
+  # compiler checks this tree is not updated for).
+  WFX_PRE_RELEASE: "1"
+  WINEDEBUG: "-all"
+  # sccache with the GitHub Actions cache backend (see build-linux.yml).
+  SCCACHE_GHA_ENABLED: "true"
+
+jobs:
+  pgo-generate:
+    name: Windows x64 PGO generate (instrumented)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 360
+    env:
+      # Fully serial compilation: the 16GB runner OOMs with any concurrency on
+      # the Windows cross build. Slow but survives; instrumented objects miss
+      # sccache the first time and fill it for later runs.
+      CARGO_BUILD_JOBS: "1"
+      MOZ_MAKE_FLAGS: "-j1"
+    steps:
+      - name: Require a larger runner
+        shell: bash
+        run: |
+          mem="$(free -g | awk '/^Mem:/{print $2}')"
+          if [ "${mem:-0}" -lt 32 ]; then
+            echo "::error::Windows PGO needs >32GB RAM; this runner has ${mem}GB. Use a larger or self-hosted runner."
+            exit 1
+          fi
+          echo "Runner memory: ${mem}GB"
+
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Initialize l10n submodule over HTTPS
+        shell: bash
+        run: |
+          git config --global url."https://github.com/".insteadOf "git@github.com:"
+          git submodule update --init waterfox/browser/locales
+
+      - name: Install sccache
+        uses: mozilla-actions/sccache-action@9e7fa8a12102821edf02ca5dbea1acd0f89a2696 # v0.0.10
+
+      - name: Put sccache on PATH
+        shell: bash
+        run: echo "$(dirname "${SCCACHE_PATH}")" >> "$GITHUB_PATH"
+
+      - name: Optimized mozconfig (release base, PGO instrumented)
+        shell: bash
+        run: |
+          cat > .mozconfig <<'EOF'
+          wfx_target=x86_64-pc-windows-msvc
+          wfx_cross_build=1
+          wfx_lto_mode=cross,full
+          wfx_optimize="-clang:-march=x86-64-v2 -clang:-mtune=haswell -clang:-O3 -w"
+          wfx_rustflags="-Ctarget-cpu=x86-64-v2 -Ztune-cpu=x86-64-v3"
+          wfx_rustc_bootstrap=1
+          wfx_pgo=cross
+          export WFX_PRE_RELEASE=1
+          . "$topsrcdir/waterfox/build/mozconfig.common"
+          EOF
+          echo 'mk_add_options MOZ_MAKE_FLAGS="-j1"' >> .mozconfig
+          cat .mozconfig
+
+      - name: Free disk space (remove hosted toolchains we re-fetch pinned)
+        shell: bash
+        run: |
+          df -h / | tail -n 1
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL 2>/dev/null || true
+          sudo apt-get clean
+          df -h / | tail -n 1
+
+      - name: Provision emergency swap (24G; 64G overfilled the runner disk)
+        shell: bash
+        run: |
+          sudo swapoff -a || true
+          sudo rm -f /swapfile
+          (sudo fallocate -l 24G /swapfile || sudo dd if=/dev/zero of=/swapfile bs=1M count=24576 status=none)
+          sudo chmod 600 /swapfile
+          sudo mkswap /swapfile
+          sudo swapon /swapfile
+          free -h
+          df -h / /tmp | head -n 5
+
+      - name: Install build packages
+        shell: bash
+        run: |
+          sudo apt update
+          sudo apt install -y msitools zstd
+
+      - name: Bootstrap build dependencies
+        shell: bash
+        run: python3 mach bootstrap --application-choice=browser
+
+      - name: Prefer action sccache over bootstrap copy
+        shell: bash
+        run: |
+          rm -f "$HOME/.mozbuild/sccache/sccache"
+          echo "$(dirname "${SCCACHE_PATH}")" >> "$GITHUB_PATH"
+
+      - name: Fetch pinned clang
+        shell: bash
+        run: scripts/fetch-clang-23.sh
+
+      - name: Pin Rust toolchain and add Windows target
+        shell: bash
+        run: |
+          rustup default "${RUST_TOOLCHAIN}"
+          rustup target add --toolchain "${RUST_TOOLCHAIN}" x86_64-pc-windows-msvc
+
+      - name: Instrumented build
+        shell: bash
+        env:
+          GEN_PGO: "1"
+        run: |
+          (while true; do echo "--- mem $(date -u +%H:%M:%S) ---"; free -h; sleep 180; done) &
+          echo "$!" > /tmp/memwatch.pid
+          ./mach build
+          kill "$(cat /tmp/memwatch.pid)" || true
+
+      - name: Package instrumented build
+        shell: bash
+        run: ./mach package
+
+      - name: Upload instrumented build
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-pgo-generate
+          path: obj-x86_64-pc-windows-msvc/dist/waterfox
+
+  pgo-profile:
+    name: Windows x64 PGO profile (native run)
+    needs:
+      - pgo-generate
+    runs-on: windows-latest
+    timeout-minutes: 120
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Checkout (sparse, profiling only)
+        uses: actions/checkout@v4
+        with:
+          filter: blob:none
+          sparse-checkout: |
+            build
+            python
+            scripts
+            taskcluster/scripts
+            testing/gtest
+            testing/mozbase
+            testing/profiles
+            testing/talos/talos
+            testing/web-platform/tests/tools/third_party/certifi
+            third_party/python
+            third_party/webkit
+            tools/quitter
+            waterfox/build
+
+      - name: Setup profile packages
+        run: |
+          curl -L https://ftp.mozilla.org/pub/mozilla/libraries/win32/MozillaBuildSetup-4.2.1.exe --output MozillaBuildSetup.exe
+          7z x MozillaBuildSetup.exe -o/c/mozilla-build
+          scripts/fetch-clang-23.sh
+
+      - name: Install Rust toolchain
+        run: rustup default "${RUST_TOOLCHAIN}"
+
+      - name: Download instrumented build
+        uses: actions/download-artifact@v4
+        with:
+          name: windows-pgo-generate
+          path: obj-x86_64-pc-windows-msvc/dist/waterfox
+
+      - name: Run PGO profile
+        shell: pwsh
+        run: |
+          $env:LLVM_PROFDATA = "$HOME/.mozbuild/clang-23/bin/llvm-profdata.exe"
+          $env:JARLOG_FILE = "en-US.log"
+          python mach python build/pgo/profileserver.py --binary "./obj-x86_64-pc-windows-msvc/dist/waterfox/waterfox.exe"
+
+      - name: Upload PGO profile data
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-pgo-profile
+          path: |
+            merged.profdata
+            en-US.log
+
+  pgo-use:
+    name: Optimized build (Windows x64, PGO + full cross-LTO)
+    needs:
+      - pgo-profile
+    runs-on: ubuntu-24.04
+    timeout-minutes: 360
+    env:
+      # Fully serial compilation (see pgo-generate); full cross-LTO link is
+      # the heaviest step and runs alone at -j1 with 24G swap.
+      CARGO_BUILD_JOBS: "1"
+      MOZ_MAKE_FLAGS: "-j1"
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Initialize l10n submodule over HTTPS
+        shell: bash
+        run: |
+          git config --global url."https://github.com/".insteadOf "git@github.com:"
+          git submodule update --init waterfox/browser/locales
+
+      - name: Install sccache
+        uses: mozilla-actions/sccache-action@9e7fa8a12102821edf02ca5dbea1acd0f89a2696 # v0.0.10
+
+      - name: Put sccache on PATH
+        shell: bash
+        run: echo "$(dirname "${SCCACHE_PATH}")" >> "$GITHUB_PATH"
+
+      - name: Optimized mozconfig (release base, PGO use, full cross-LTO)
+        shell: bash
+        run: |
+          cat > .mozconfig <<'EOF'
+          wfx_target=x86_64-pc-windows-msvc
+          wfx_cross_build=1
+          wfx_lto_mode=cross,full
+          wfx_optimize="-clang:-march=x86-64-v2 -clang:-mtune=haswell -clang:-O3 -w"
+          wfx_rustflags="-Ctarget-cpu=x86-64-v2 -Ztune-cpu=x86-64-v3"
+          wfx_rustc_bootstrap=1
+          wfx_pgo=cross
+          export WFX_PRE_RELEASE=1
+          . "$topsrcdir/waterfox/build/mozconfig.common"
+          EOF
+          echo 'mk_add_options MOZ_MAKE_FLAGS="-j1"' >> .mozconfig
+          cat .mozconfig
+
+      - name: Free disk space (remove hosted toolchains we re-fetch pinned)
+        shell: bash
+        run: |
+          df -h / | tail -n 1
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL 2>/dev/null || true
+          sudo apt-get clean
+          df -h / | tail -n 1
+
+      - name: Provision emergency swap (24G; 64G overfilled the runner disk)
+        shell: bash
+        run: |
+          sudo swapoff -a || true
+          sudo rm -f /swapfile
+          (sudo fallocate -l 24G /swapfile || sudo dd if=/dev/zero of=/swapfile bs=1M count=24576 status=none)
+          sudo chmod 600 /swapfile
+          sudo mkswap /swapfile
+          sudo swapon /swapfile
+          free -h
+          df -h / /tmp | head -n 5
+
+      - name: Install build packages
+        shell: bash
+        run: |
+          sudo apt update
+          sudo apt install -y msitools zstd
+
+      - name: Bootstrap build dependencies
+        shell: bash
+        run: python3 mach bootstrap --application-choice=browser
+
+      - name: Prefer action sccache over bootstrap copy
+        shell: bash
+        run: |
+          rm -f "$HOME/.mozbuild/sccache/sccache"
+          echo "$(dirname "${SCCACHE_PATH}")" >> "$GITHUB_PATH"
+
+      - name: Fetch pinned clang
+        shell: bash
+        run: scripts/fetch-clang-23.sh
+
+      - name: Pin Rust toolchain and add Windows target
+        shell: bash
+        run: |
+          rustup default "${RUST_TOOLCHAIN}"
+          rustup target add --toolchain "${RUST_TOOLCHAIN}" x86_64-pc-windows-msvc
+
+      - name: Download PGO profile data
+        uses: actions/download-artifact@v4
+        with:
+          name: windows-pgo-profile
+          path: ${{ github.workspace }}
+
+      - name: Optimized build (PGO use + full cross-LTO)
+        shell: bash
+        env:
+          USE_PGO: "1"
+        run: |
+          (while true; do echo "--- mem $(date -u +%H:%M:%S) ---"; free -h; sleep 180; done) &
+          echo "$!" > /tmp/memwatch.pid
+          ./mach build
+          kill "$(cat /tmp/memwatch.pid)" || true
+
+      - name: Package
+        shell: bash
+        run: ./mach package
+
+      - name: Bundle unsigned build
+        shell: bash
+        run: |
+          objdir="$(ls -d obj-* | head -n 1)"
+          tar -C "$objdir/dist" -cf waterfox-opt-build.tar waterfox
+
+      - name: Upload unsigned build
+        uses: actions/upload-artifact@v4
+        with:
+          name: waterfox-opt-build-windows-x64
+          path: waterfox-opt-build.tar

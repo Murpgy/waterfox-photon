@@ -75,6 +75,25 @@ jobs:
           sudo apt update
           sudo apt install -y xvfb zstd
 
+      - name: Free disk space
+        if: steps.pgo-cache.outputs.cache-hit != 'true'
+        shell: bash
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL 2>/dev/null || true
+          sudo apt-get clean
+
+      - name: Provision emergency swap (instrumented build)
+        if: steps.pgo-cache.outputs.cache-hit != 'true'
+        shell: bash
+        run: |
+          sudo swapoff -a || true
+          sudo rm -f /swapfile
+          (sudo fallocate -l 24G /swapfile || sudo dd if=/dev/zero of=/swapfile bs=1M count=24576 status=none)
+          sudo chmod 600 /swapfile
+          sudo mkswap /swapfile
+          sudo swapon /swapfile
+          free -h
+
       - name: Bootstrap build dependencies
         if: steps.pgo-cache.outputs.cache-hit != 'true'
         shell: bash
@@ -112,6 +131,7 @@ jobs:
           export WFX_PRE_RELEASE=1
           . "$topsrcdir/waterfox/build/mozconfig.common"
           ac_add_options --enable-profile-generate
+          mk_add_options MOZ_MAKE_FLAGS="-j2"
           EOF
           cat .mozconfig
 
@@ -243,6 +263,7 @@ jobs:
           ac_add_options --enable-profile-use
           ac_add_options --with-pgo-profile-path="$topsrcdir/pgo-profile/merged.profdata"
           ac_add_options --with-pgo-jarlog="$topsrcdir/pgo-profile/en-US.log"
+          mk_add_options MOZ_MAKE_FLAGS="-j2"
           EOF
           cat .mozconfig
 
