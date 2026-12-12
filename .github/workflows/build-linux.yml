@@ -1,17 +1,19 @@
 # yaml-language-server: $schema=https://json.schemastore.org/github-workflow.json
 name: Build Linux
 
-# Two-stage PGO + full-LTO Linux x64 build.
+# Two-stage PGO + ThinLTO Linux x64 build.
+# The profile is cached and reused; ThinLTO keeps the link within a 16GB
+# hosted runner. Full LTO remains an option on a larger runner.
 #
 # 1. pgo-profile: builds an instrumented binary, runs profileserver.py under
 #    xvfb, and saves merged.profdata + en-US.log to the Actions cache under
 #    pgo-linux-x64-<profile_version>. If the cache is already present the job
 #    skips generation and succeeds immediately.
 # 2. build: restores the cached profile, fails hard if it is missing, then
-#    builds with --enable-profile-use and explicit full LTO.
+#    builds with --enable-profile-use and ThinLTO.
 #
 # Separate jobs reset the runner between the instrumented build and the
-# full-LTO link, which is what the previous single-job PGO run could not
+# ThinLTO link, which is what the previous single-job PGO run could not
 # survive on a 16GB hosted runner. No signing; the artifact is unsigned.
 on:
   workflow_dispatch:
@@ -172,7 +174,7 @@ jobs:
           key: pgo-linux-x64-${{ inputs.profile_version }}
 
   build:
-    name: Optimized build (Linux x64, PGO + full LTO)
+    name: Optimized build (Linux x64, PGO + ThinLTO)
     needs: pgo-profile
     runs-on: ubuntu-24.04
     timeout-minutes: 360
@@ -222,7 +224,7 @@ jobs:
           sudo apt update
           sudo apt install -y zstd
 
-      - name: Provision emergency swap (full-LTO link insurance)
+      - name: Provision emergency swap (ThinLTO link insurance)
         shell: bash
         run: |
           sudo swapoff -a || true
@@ -251,13 +253,13 @@ jobs:
         shell: bash
         run: rustup default "${RUST_TOOLCHAIN}"
 
-      - name: PGO-use mozconfig (full LTO)
+      - name: PGO-use mozconfig (ThinLTO)
         shell: bash
         run: |
           cat > .mozconfig <<'EOF'
           wfx_target=x86_64-pc-linux-gnu
           wfx_cross_build=
-          wfx_lto_mode=full
+          wfx_lto_mode=thin
           wfx_optimize="-march=x86-64-v2 -mtune=haswell -O3 -w"
           wfx_rustflags="-Ctarget-cpu=x86-64-v2 -Ztune-cpu=x86-64-v3"
           wfx_rustc_bootstrap=1
@@ -271,7 +273,7 @@ jobs:
           EOF
           cat .mozconfig
 
-      - name: Optimized build (PGO use + full LTO)
+      - name: Optimized build (PGO use + ThinLTO)
         shell: bash
         run: ./mach build
 
