@@ -44,6 +44,13 @@ if [ -n "$wfx_target" ]; then
         export CXX="$clang23_cl"
         export HOST_CC="$clang23_cc"
         export HOST_CXX="$clang23_cxx"
+        # Configure's bootstrap installs a default clang (currently 22) under
+        # ~/.mozbuild/clang and searches that directory before PATH for
+        # lld-link. lld-link uses its own resource directory for the compiler
+        # runtime libraries, so that older linker drops an older
+        # clang_rt.profile into PGO-instrumented binaries and the raw profile
+        # version check fails at startup. Pin the linker to clang 23.
+        export LINKER="$clang23_bin/lld-link"
     else
         export CC="$clang23_cc"
         export CXX="$clang23_cxx"

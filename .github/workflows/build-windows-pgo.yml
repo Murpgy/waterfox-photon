@@ -160,6 +160,9 @@ jobs:
           rustup target add --toolchain "${RUST_TOOLCHAIN}" x86_64-pc-windows-msvc
 
       - name: Configure (downloads the MSVC toolchain)
+        # mozconfig.common pins LINKER to clang 23's lld-link; configure still
+        # bootstraps a default clang for other tools, but the linker (and its
+        # profile runtime resource directory) must be clang 23.
         shell: bash
         env:
           GEN_PGO: "1"
