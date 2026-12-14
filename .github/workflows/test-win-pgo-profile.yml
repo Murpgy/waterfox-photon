@@ -1,0 +1,78 @@
+# yaml-language-server: $schema=https://json.schemastore.org/github-workflow.json
+name: Test Windows PGO profile
+
+# Temporary validation workflow: run the native profile stage against the
+# instrumented artifact produced by run 49020728914, without rebuilding it.
+# Remove after validating the profile stage fixes.
+on:
+  push:
+    branches:
+      - memory-reclaim-ci
+    paths:
+      - ".github/workflows/test-win-pgo-profile.yml"
+
+jobs:
+  pgo-profile:
+    name: Windows x64 PGO profile (native run, reused artifact)
+    runs-on: windows-latest
+    timeout-minutes: 120
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Checkout (sparse, profiling only)
+        uses: actions/checkout@v4
+        with:
+          filter: blob:none
+          sparse-checkout: |
+            build
+            python
+            scripts
+            taskcluster/scripts
+            testing/gtest
+            testing/mozbase
+            testing/profiles
+            testing/talos/talos
+            testing/web-platform/tests/tools/third_party/certifi
+            third_party/python
+            third_party/webkit
+            tools/quitter
+            waterfox/build
+
+      - name: Setup MozillaBuild and clang
+        shell: bash
+        run: |
+          curl -L https://ftp.mozilla.org/pub/mozilla/libraries/win32/MozillaBuildSetup-4.2.1.exe --output MozillaBuildSetup.exe
+          7z x MozillaBuildSetup.exe -o/c/mozilla-build
+          scripts/fetch-clang-23.sh
+
+      - name: Download instrumented build from previous run
+        uses: actions/download-artifact@v4
+        with:
+          name: windows-pgo-generate
+          path: obj-x86_64-pc-windows-msvc/dist/waterfox
+          run-id: 49020728914
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Run PGO profile
+        shell: pwsh
+        run: |
+          Remove-Item .mozconfig -ErrorAction SilentlyContinue
+          Get-ChildItem "./obj-x86_64-pc-windows-msvc/dist/waterfox" | Select-Object -First 10
+          $bin = (Get-ChildItem -Recurse -Filter waterfox.exe |
+            Where-Object { $_.FullName -like "*obj-x86_64-pc-windows-msvc*" } |
+            Select-Object -First 1).FullName
+          if (-not $bin) { throw "waterfox.exe not found in the downloaded artifact" }
+          Write-Host "Binary: $bin"
+          $env:MOZILLABUILD = "C:\mozilla-build"
+          $env:LLVM_PROFDATA = "$HOME/.mozbuild/clang-23/bin/llvm-profdata.exe"
+          $env:JARLOG_FILE = "en-US.log"
+          python mach python build/pgo/profileserver.py --binary "$bin"
+
+      - name: Upload PGO profile data
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-pgo-profile
+          path: |
+            merged.profdata
+            en-US.log

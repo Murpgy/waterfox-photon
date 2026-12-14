@@ -268,7 +268,13 @@ jobs:
           . "$topsrcdir/waterfox/build/mozconfig.common"
           ac_add_options --enable-profile-use
           ac_add_options --with-pgo-profile-path="$topsrcdir/pgo-profile/merged.profdata"
-          ac_add_options --with-pgo-jarlog="$topsrcdir/pgo-profile/en-US.log"
+          # No --with-pgo-jarlog. The profile run's jarlog on Linux does not
+          # contain the top-level omni.ja entry, because that archive is
+          # opened before the directory service initializes and the zip
+          # logger only records archives with a known GRE-relative path.
+          # packager.py treats a missing omni.ja entry as fatal; the jarlog
+          # only affects file ordering inside jars, so packaging proceeds
+          # without it.
           mk_add_options MOZ_MAKE_FLAGS="-j2"
           EOF
           cat .mozconfig
