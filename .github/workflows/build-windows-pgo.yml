@@ -153,15 +153,27 @@ jobs:
         shell: bash
         run: scripts/fetch-clang-23.sh
 
+      - name: Pin Rust toolchain and add Windows target
+        shell: bash
+        run: |
+          rustup default "${RUST_TOOLCHAIN}"
+          rustup target add --toolchain "${RUST_TOOLCHAIN}" x86_64-pc-windows-msvc
+
+      - name: Configure (downloads the MSVC toolchain)
+        shell: bash
+        env:
+          GEN_PGO: "1"
+        run: ./mach configure
+
       - name: Align the MSVC profile runtime with clang 23
         shell: bash
         run: |
           clang_rt="$HOME/.mozbuild/clang-23/lib/clang/23/lib/windows/clang_rt.profile-x86_64.lib"
           test -f "$clang_rt"
-          mapfile -t libs < <(find "$HOME/.mozbuild" \
+          mapfile -t libs < <(find -L "$HOME/.mozbuild" \
             -path '*/VC/Tools/MSVC/*/lib/*/clang_rt.profile-x86_64.lib' -type f)
           if [ "${#libs[@]}" -eq 0 ]; then
-            echo "No MSVC profile runtime found" >&2
+            echo "No MSVC profile runtime found under $HOME/.mozbuild" >&2
             exit 1
           fi
           for lib in "${libs[@]}"; do
@@ -171,12 +183,6 @@ jobs:
             sha256sum "$lib"
           done
           sha256sum "$clang_rt"
-
-      - name: Pin Rust toolchain and add Windows target
-        shell: bash
-        run: |
-          rustup default "${RUST_TOOLCHAIN}"
-          rustup target add --toolchain "${RUST_TOOLCHAIN}" x86_64-pc-windows-msvc
 
       - name: Instrumented build
         shell: bash
