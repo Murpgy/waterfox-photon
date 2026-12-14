@@ -1,0 +1,68 @@
+# yaml-language-server: $schema=https://json.schemastore.org/github-workflow.json
+name: Test Windows linker selection
+
+# Temporary check: configure only, then print the selected LINKER.
+on:
+  push:
+    branches:
+      - memory-reclaim-ci
+    paths:
+      - ".github/workflows/test-win-linker.yml"
+
+jobs:
+  configure:
+    name: Configure (linker check)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Initialize l10n submodule over HTTPS
+        shell: bash
+        run: |
+          git config --global url."https://github.com/".insteadOf "git@github.com:"
+          git submodule update --init waterfox/browser/locales
+
+      - name: Windows mozconfig
+        shell: bash
+        run: |
+          cat > .mozconfig <<'EOF'
+          wfx_target=x86_64-pc-windows-msvc
+          wfx_cross_build=1
+          wfx_lto_mode=cross
+          wfx_optimize="-O3"
+          wfx_pgo=cross
+          export WFX_PRE_RELEASE=1
+          . "$topsrcdir/waterfox/build/mozconfig.common"
+          EOF
+          cat .mozconfig
+
+      - name: Install build packages
+        shell: bash
+        run: |
+          sudo apt update
+          sudo apt install -y msitools zstd
+
+      - name: Bootstrap build dependencies
+        shell: bash
+        run: python3 mach bootstrap --application-choice=browser
+
+      - name: Fetch pinned clang
+        shell: bash
+        run: scripts/fetch-clang-23.sh
+
+      - name: Configure
+        shell: bash
+        env:
+          GEN_PGO: "1"
+        run: ./mach configure
+
+      - name: Show selected linker
+        shell: bash
+        run: |
+          for f in obj-*/config/autoconf.mk; do
+            echo "=== $f ==="
+            grep -E "^(LINKER|PROFILE_GEN_LDFLAGS|LIB|CC|CXX|AR|RC) ?[:?]?=" "$f" | head -20
+          done
+          ls -l "$HOME/.mozbuild/clang-23/bin/lld-link" "$HOME/.mozbuild/clang/bin/lld-link" || true
