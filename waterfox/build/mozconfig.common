@@ -51,6 +51,10 @@ if [ -n "$wfx_target" ]; then
         # clang_rt.profile into PGO-instrumented binaries and the raw profile
         # version check fails at startup. Pin the linker to clang 23.
         export LINKER="$clang23_bin/lld-link"
+        # clang_search_path also prefers the bootstrapped default clang's
+        # llvm-lib/llvm-rc, which cannot read objects produced by clang 23.
+        export AR="$clang23_bin/llvm-lib"
+        export RC="$clang23_bin/llvm-rc"
         # Same problem for llvm-profdata: clang_search_path prefers the
         # bootstrapped default clang's copy, which cannot read profile data
         # produced by clang 23 instrumentation.

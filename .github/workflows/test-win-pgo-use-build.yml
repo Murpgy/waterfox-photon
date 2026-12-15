@@ -2,6 +2,7 @@
 name: Test Windows PGO-use build
 
 # Temporary stage-3-only build using the profile artifact from run 49359857928.
+# (retrigger after pinning AR/RC to clang 23)
 on:
   push:
     branches:
