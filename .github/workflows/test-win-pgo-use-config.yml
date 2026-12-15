@@ -1,0 +1,85 @@
+# yaml-language-server: $schema=https://json.schemastore.org/github-workflow.json
+name: Test Windows PGO-use configure
+
+# Temporary check: configure with the Windows PGO-use mozconfig against the
+# profile artifact from run 49359857928, without running the full build.
+on:
+  push:
+    branches:
+      - memory-reclaim-ci
+    paths:
+      - ".github/workflows/test-win-pgo-use-config.yml"
+
+jobs:
+  configure:
+    name: PGO-use configure check
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Initialize l10n submodule over HTTPS
+        shell: bash
+        run: |
+          git config --global url."https://github.com/".insteadOf "git@github.com:"
+          git submodule update --init waterfox/browser/locales
+
+      - name: PGO-use mozconfig
+        shell: bash
+        run: |
+          cat > .mozconfig <<'EOF'
+          wfx_target=x86_64-pc-windows-msvc
+          wfx_cross_build=1
+          wfx_lto_mode=cross
+          wfx_optimize="-clang:-march=x86-64-v2 -clang:-mtune=haswell -clang:-O3 -w"
+          wfx_rustflags="-Ctarget-cpu=x86-64-v2 -Ztune-cpu=x86-64-v3"
+          wfx_rustc_bootstrap=1
+          wfx_pgo=
+          export WFX_PRE_RELEASE=1
+          . "$topsrcdir/waterfox/build/mozconfig.common"
+          ac_add_options --enable-profile-use=cross
+          ac_add_options --with-pgo-profile-path="$GITHUB_WORKSPACE/merged.profdata"
+          EOF
+          cat .mozconfig
+
+      - name: Install build packages
+        shell: bash
+        run: |
+          sudo apt update
+          sudo apt install -y msitools zstd
+
+      - name: Bootstrap build dependencies
+        shell: bash
+        run: python3 mach bootstrap --application-choice=browser
+
+      - name: Fetch pinned clang
+        shell: bash
+        run: scripts/fetch-clang-23.sh
+
+      - name: Pin Rust toolchain and add Windows target
+        shell: bash
+        run: |
+          rustup default 1.100.1
+          rustup target add --toolchain 1.100.1 x86_64-pc-windows-msvc
+
+      - name: Download PGO profile data
+        uses: actions/download-artifact@v4
+        with:
+          name: windows-pgo-profile
+          path: ${{ github.workspace }}
+          run-id: 49359857928
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Configure (PGO use)
+        shell: bash
+        run: ./mach configure
+
+      - name: Show PGO settings
+        shell: bash
+        run: |
+          for f in obj-*/config/autoconf.mk; do
+            echo "=== $f ==="
+            grep -E "^(LINKER|LLVM_PROFDATA|PROFILE_USE|PGO_PROFILE_PATH|MOZ_LTO)" "$f" | head -20
+          done
+          ls -l obj-*/orderfile.txt 2>/dev/null || true
