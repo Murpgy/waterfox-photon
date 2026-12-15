@@ -15,9 +15,14 @@ name: Build Windows PGO
 #   1. pgo-generate (ubuntu): GEN_PGO=1 instrumented cross build, LTO is
 #      auto-disabled for instrumented builds, so this stage is light.
 #   2. pgo-profile (windows-latest): run build/pgo/profileserver.py against
-#      the instrumented binary natively, upload merged.profdata + en-US.log.
-#   3. pgo-use (ubuntu): USE_PGO=1 cross build with wfx_lto_mode=cross
-#      (Thin cross-LTO) using the partial profile.
+#      the instrumented binary natively, upload merged.profdata + en-US.log,
+#      and save them to the Actions cache under pgo-windows-x64-<version>.
+#   3. pgo-use (ubuntu): cross build with wfx_lto_mode=cross (Thin
+#      cross-LTO) using the partial profile. Restores the profile cache and
+#      fails if it is missing; it never silently builds without PGO data.
+# When the cache already exists, pgo-cache hits and stages 1-2 are skipped.
+# Bump the workflow_dispatch profile_version input to force regeneration
+# (for example after a compiler/Rust upgrade or a large C++ refactor).
 # No signing, no release channel tests in the final binary; the artifact is
 # unsigned. Dispatches alone via workflow_dispatch.
 #
@@ -34,6 +39,11 @@ on:
       - "config/config.mk"
       - "build/moz.configure/lto-pgo.configure"
   workflow_dispatch:
+    inputs:
+      profile_version:
+        description: "PGO profile cache version (bump to regenerate)"
+        required: false
+        default: "1"
 
 permissions:
   contents: read
@@ -41,6 +51,7 @@ permissions:
 env:
   MOZ_NOSPAM: "1"
   RUST_TOOLCHAIN: "1.100.1"
+  PGO_PROFILE_KEY: pgo-windows-x64-${{ github.event.inputs.profile_version || '1' }}
   # Release-profile cross build through the Waterfox overlay mozconfig
   # fragment. wfx_pgo=cross reads GEN_PGO/USE_PGO. Partial PGO: only the
   # C/C++ hot directories below are instrumented; Rust cross-PGO is skipped.
@@ -54,8 +65,26 @@ env:
   SCCACHE_GHA_ENABLED: "true"
 
 jobs:
+  pgo-cache:
+    name: Restore PGO profile cache
+    runs-on: ubuntu-24.04
+    outputs:
+      cache-hit: ${{ steps.profile-cache.outputs.cache-hit }}
+    steps:
+      - name: Restore PGO profile
+        id: profile-cache
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            merged.profdata
+            en-US.log
+          key: ${{ env.PGO_PROFILE_KEY }}
+
   pgo-generate:
     name: Windows x64 PGO generate (instrumented)
+    needs:
+      - pgo-cache
+    if: needs.pgo-cache.outputs.cache-hit != 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 360
     env:
@@ -210,7 +239,9 @@ jobs:
   pgo-profile:
     name: Windows x64 PGO profile (native run)
     needs:
+      - pgo-cache
       - pgo-generate
+    if: needs.pgo-cache.outputs.cache-hit != 'true' && needs.pgo-generate.result == 'success'
     runs-on: windows-latest
     timeout-minutes: 120
     defaults:
@@ -272,10 +303,22 @@ jobs:
             merged.profdata
             en-US.log
 
+      - name: Save PGO profile cache
+        uses: actions/cache/save@v4
+        continue-on-error: true
+        with:
+          path: |
+            merged.profdata
+            en-US.log
+          key: ${{ env.PGO_PROFILE_KEY }}
+
   pgo-use:
     name: Optimized build (Windows x64, PGO + Thin cross-LTO)
     needs:
+      - pgo-cache
+      - pgo-generate
       - pgo-profile
+    if: always() && needs.pgo-cache.result == 'success' && (needs.pgo-generate.result == 'success' || needs.pgo-generate.result == 'skipped') && (needs.pgo-profile.result == 'success' || needs.pgo-profile.result == 'skipped')
     runs-on: ubuntu-24.04
     timeout-minutes: 360
     env:
@@ -286,6 +329,22 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+
+      - name: Restore PGO profile
+        id: profile-cache
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            merged.profdata
+            en-US.log
+          key: ${{ env.PGO_PROFILE_KEY }}
+
+      - name: Fail when PGO profile is unavailable
+        if: steps.profile-cache.outputs.cache-hit != 'true'
+        shell: bash
+        run: |
+          echo "::error::PGO profile cache ${{ env.PGO_PROFILE_KEY }} is unavailable; refusing to build without a PGO profile"
+          exit 1
 
       - name: Initialize l10n submodule over HTTPS
         shell: bash
@@ -370,16 +429,8 @@ jobs:
           rustup default "${RUST_TOOLCHAIN}"
           rustup target add --toolchain "${RUST_TOOLCHAIN}" x86_64-pc-windows-msvc
 
-      - name: Download PGO profile data
-        uses: actions/download-artifact@v4
-        with:
-          name: windows-pgo-profile
-          path: ${{ github.workspace }}
-
       - name: Optimized build (PGO use + Thin cross-LTO)
         shell: bash
-        env:
-          USE_PGO: "1"
         run: |
           (while true; do echo "--- mem $(date -u +%H:%M:%S) ---"; free -h; sleep 180; done) &
           echo "$!" > /tmp/memwatch.pid
