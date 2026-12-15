@@ -78,12 +78,16 @@ install_clang() {
     fi
 }
 
+sysroot_looks_valid() {
+    [ -d "$sysroot/include" ] && {
+        [ -d "$sysroot/lib/wasm32-wasip1" ] || [ -d "$sysroot/lib/wasm32-wasi" ]
+    }
+}
+
 install_sysroot() {
     sysroot_url="$tc_base.sysroot-wasm32-wasi-clang-23.latest/artifacts/public/build/sysroot-wasm32-wasi.tar.zst"
 
-    if [ ! -f "$sysroot/.clang-23" ] ||
-       [ ! -d "$sysroot/lib/wasm32-wasip1" ] ||
-       [ ! -d "$sysroot/include/wasm32-wasip1" ]; then
+    if [ ! -f "$sysroot/.clang-23" ] || ! sysroot_looks_valid; then
         echo "fetch-clang-23: downloading wasi sysroot ..."
         rm -rf "$sysroot"
         mkdir -p "$sysroot"
@@ -92,8 +96,7 @@ install_sysroot() {
         rm -f "$sysroot.tar.zst"
     fi
 
-    if [ ! -d "$sysroot/lib/wasm32-wasip1" ] ||
-       [ ! -d "$sysroot/include/wasm32-wasip1" ]; then
+    if ! sysroot_looks_valid; then
         echo "fetch-clang-23: ERROR: wasi sysroot not found after download." >&2
         exit 1
     fi

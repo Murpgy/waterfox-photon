@@ -38,6 +38,8 @@ on:
       - ".github/workflows/build-windows-pgo.yml"
       - "config/config.mk"
       - "build/moz.configure/lto-pgo.configure"
+      - "scripts/fetch-clang-23.sh"
+      - "waterfox/build/mozconfig.common"
   workflow_dispatch:
     inputs:
       profile_version:
