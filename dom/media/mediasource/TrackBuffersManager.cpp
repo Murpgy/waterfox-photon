@@ -941,7 +941,7 @@ void TrackBuffersManager::DoSpillData(const TimeUnit& aPlaybackTime,
     return;
   }
   if (!EnsureSpillFile()) {
-    if (mSpillLimit && mSpillFileRequested) {
+    if (mSpillLimit) {
       mPendingSpillPlayback = Some(aPlaybackTime);
       mPendingSpillBytes = std::max(mPendingSpillBytes, aTargetBytes);
     }
