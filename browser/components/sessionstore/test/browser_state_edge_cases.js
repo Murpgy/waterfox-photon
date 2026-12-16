@@ -155,7 +155,7 @@ add_task(async function test_history_state_stays_lazy_and_serializable() {
 
     const firstRead = entry.structuredCloneState;
     Assert.ok(
-      typeof firstRead === "string" && firstRead.length > 0,
+      typeof firstRead === "string" && firstRead.length,
       "reading the getter materializes a base64 string"
     );
     const serialized = JSON.parse(JSON.stringify(entry));
