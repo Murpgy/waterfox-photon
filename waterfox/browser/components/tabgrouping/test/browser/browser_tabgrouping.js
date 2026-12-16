@@ -25,6 +25,37 @@ async function withTabGroup(callback) {
   }
 }
 
+add_task(async function test_onWindowClosed_cancels_pending_grouping_timers() {
+  const win = { docShell: { outerWindowID: 424242 } };
+  const tabInWindow = { documentGlobal: win };
+  const otherWin = { docShell: { outerWindowID: 424243 } };
+  const otherTab = { documentGlobal: otherWin };
+  const originalCancelShortcutActive = TabGrouping._cancelShortcutActive;
+  // The timer values are opaque handles; they are cancelled before firing.
+  // eslint-disable-next-line mozilla/no-arbitrary-setTimeout
+  const timerA = setTimeout(() => {}, 60000);
+  // eslint-disable-next-line mozilla/no-arbitrary-setTimeout
+  const timerB = setTimeout(() => {}, 60000);
+  TabGrouping._pendingTimers.set(tabInWindow, timerA);
+  TabGrouping._pendingTimers.set(otherTab, timerB);
+  TabGrouping._cancelShortcutActive = true;
+  try {
+    TabGrouping.onWindowClosed(win);
+    ok(
+      !TabGrouping._pendingTimers.has(tabInWindow),
+      "Pending grouping timer for the closed window is cancelled"
+    );
+    ok(
+      TabGrouping._pendingTimers.has(otherTab),
+      "Pending grouping timer for another window is kept"
+    );
+  } finally {
+    TabGrouping._pendingTimers.delete(otherTab);
+    clearTimeout(timerB);
+    TabGrouping._cancelShortcutActive = originalCancelShortcutActive;
+  }
+});
+
 add_task(async function test_new_tab_joins_source_group() {
   await withTabGroup(async (group, tabA) => {
     await BrowserTestUtils.switchTab(gBrowser, tabA);

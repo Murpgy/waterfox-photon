@@ -76,6 +76,7 @@ export class WaterfoxBlockerParent extends JSWindowActorParent {
     this._cosmeticGeneration = engine?.publishedGeneration || 0;
     return {
       generation: this._cosmeticGeneration,
+      engineReady: !!engine,
       exceptions: resources.exceptions || [],
       generichide: !!resources.generichide,
       hideSelectors: resources.hide_selectors || [],

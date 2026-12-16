@@ -6171,17 +6171,11 @@
       this.tabContainer._invalidateCachedTabs();
 
       // ... and fix up the _tPos properties immediately.
-      const showTabNumbers = Services.prefs.getBoolPref(
-        "userChrome.counter.tab",
-        false
-      );
       for (let i = aTab._tPos; i < this.tabs.length; i++) {
         this.tabs[i]._tPos = i;
-        if (showTabNumbers) {
-          const value = String(i + 1);
-          if (this.tabs[i].getAttribute("data-tab-number") !== value) {
-            this.tabs[i].setAttribute("data-tab-number", value);
-          }
+        const value = String(i + 1);
+        if (this.tabs[i].getAttribute("data-tab-number") !== value) {
+          this.tabs[i].setAttribute("data-tab-number", value);
         }
       }
 
@@ -7235,13 +7229,9 @@
     }
 
     _updateTabsAfterInsert(startIndex = 0) {
-      const showTabNumbers = Services.prefs.getBoolPref(
-        "userChrome.counter.tab",
-        false
-      );
       for (let i = 0; i < this.tabs.length; i++) {
         this.tabs[i]._tPos = i;
-        if (showTabNumbers && i >= startIndex) {
+        if (i >= startIndex) {
           const value = String(i + 1);
           if (this.tabs[i].getAttribute("data-tab-number") !== value) {
             this.tabs[i].setAttribute("data-tab-number", value);
@@ -7707,7 +7697,9 @@
       let previousTabStates = tabs.map(tab => this.#getTabMoveState(tab));
       let firstMoved = this.tabs.length;
       for (const state of previousTabStates) {
-        firstMoved = Math.min(firstMoved, state.tPos);
+        if (Number.isInteger(state.tabIndex)) {
+          firstMoved = Math.min(firstMoved, state.tabIndex);
+        }
       }
 
       moveActionCallback();
@@ -7716,6 +7708,17 @@
       // changed.
       this.tabContainer._invalidateCachedTabs();
       this.#lastRelatedTabMap = new WeakMap();
+      // A move can shift tabs from the destination index as well as the
+      // source index (for example when moving a tab or group backwards).
+      for (const tab of tabs) {
+        const newIndex = this.tabs.indexOf(tab);
+        if (newIndex >= 0) {
+          firstMoved = Math.min(firstMoved, newIndex);
+        }
+      }
+      if (firstMoved === this.tabs.length) {
+        firstMoved = 0;
+      }
       this._updateTabsAfterInsert(firstMoved);
 
       if (wasFocused) {

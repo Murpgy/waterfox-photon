@@ -208,6 +208,155 @@ add_task(async function test_custom_newtab_urlbar_focus() {
   }
 });
 
+add_task(async function test_new_tab_focus_listener_edge_cases() {
+  const originalURL = TabFeatures._customNewTabURL;
+  registerCleanupFunction(() => {
+    TabFeatures._customNewTabURL = originalURL;
+  });
+
+  function makeFocusFixture({ customURL, urlbarFocused = true } = {}) {
+    const fixture = {
+      tabOpenListener: null,
+      loadListener: null,
+      loadOptions: null,
+      state: { urlbarFocused },
+      focused: false,
+      calls: 0,
+      browser: {
+        contentWindow: {
+          focus() {
+            fixture.focused = true;
+            fixture.calls++;
+          },
+        },
+        addEventListener(type, listener, options) {
+          if (type === "load") {
+            fixture.loadListener = listener;
+            fixture.loadOptions = options;
+          }
+        },
+      },
+    };
+    TabFeatures._customNewTabURL = customURL;
+    fixture.win = {
+      BROWSER_NEW_TAB_URL: "https://example.com/",
+      setTimeout: fn => {
+        fn();
+        return 0;
+      },
+      gURLBar: {
+        getBrowserState(browser) {
+          is(browser, fixture.browser, "state is requested for the new tab");
+          return fixture.state;
+        },
+      },
+      gBrowser: {
+        tabContainer: {
+          addEventListener(type, listener) {
+            if (type === "TabOpen") {
+              fixture.tabOpenListener = listener;
+            }
+          },
+        },
+        getBrowserForTab(_tab) {
+          return fixture.browser;
+        },
+      },
+    };
+    TabFeatures._initNewTabFocus(fixture.win);
+    fixture.tabOpenListener({ target: {} });
+    return fixture;
+  }
+
+  // Default profile: no custom new-tab URL is configured.
+  let fixture = makeFocusFixture({ customURL: null });
+  is(
+    typeof fixture.loadListener,
+    "function",
+    "Load listener is attached even without a custom new-tab URL"
+  );
+  is(fixture.loadOptions?.once, true, "Load listener is one-shot");
+  is(fixture.focused, false, "Focus not called before load");
+  fixture.loadListener();
+  ok(fixture.focused, "New-tab content receives focus after load");
+  is(fixture.calls, 1, "Focus is requested once");
+  is(
+    fixture.state.customNewTabURL,
+    undefined,
+    "No custom URL state is stored without a custom URL"
+  );
+
+  // Empty string and whitespace-only URLs behave like no custom URL.
+  for (const customURL of ["", "   "]) {
+    fixture = makeFocusFixture({ customURL });
+    is(
+      typeof fixture.loadListener,
+      "function",
+      `Load listener still attached for ${JSON.stringify(customURL)}`
+    );
+    fixture.loadListener();
+    ok(fixture.focused, "Focus still applied for empty custom URL");
+  }
+
+  // Custom URL that matches BROWSER_NEW_TAB_URL records state and focuses.
+  fixture = makeFocusFixture({ customURL: "https://example.com/" });
+  is(typeof fixture.loadListener, "function", "Load listener is attached");
+  is(
+    fixture.state.customNewTabURL,
+    "https://example.com/",
+    "Matching custom URL is stored on the browser state"
+  );
+  fixture.loadListener();
+  ok(fixture.focused, "Focus applied for matching custom URL");
+
+  // Custom URL that does not match BROWSER_NEW_TAB_URL must not write state.
+  fixture = makeFocusFixture({ customURL: "https://other.example/" });
+  is(typeof fixture.loadListener, "function", "Load listener is attached");
+  is(
+    fixture.state.customNewTabURL,
+    undefined,
+    "Non-matching custom URL does not alter browser state"
+  );
+  fixture.loadListener();
+  ok(fixture.focused, "Focus applied for non-matching custom URL");
+
+  // Non-HTTP custom URL must not write state but still focuses content.
+  fixture = makeFocusFixture({ customURL: "about:blank" });
+  is(typeof fixture.loadListener, "function", "Load listener is attached");
+  is(
+    fixture.state.customNewTabURL,
+    undefined,
+    "Non-HTTP custom URL does not alter browser state"
+  );
+  fixture.loadListener();
+  ok(fixture.focused, "Focus applied for non-HTTP custom URL");
+
+  // If URL bar isn't focused, state is not written.
+  fixture = makeFocusFixture({
+    customURL: "https://example.com/",
+    urlbarFocused: false,
+  });
+  is(
+    fixture.state.customNewTabURL,
+    undefined,
+    "Unfocused URL bar leaves custom URL state untouched"
+  );
+  fixture.loadListener();
+  ok(fixture.focused, "Focus applied when URL bar was not focused");
+
+  // Missing contentWindow must not throw during the load callback.
+  fixture = makeFocusFixture({ customURL: null });
+  fixture.browser.contentWindow = null;
+  try {
+    fixture.loadListener();
+    ok(true, "Missing contentWindow is safe");
+  } catch (e) {
+    ok(false, `Missing contentWindow threw: ${e}`);
+  }
+
+  TabFeatures._customNewTabURL = originalURL;
+});
+
 add_task(async function test_context_menu_visibility() {
   let menu = await openTabContextMenu(gBrowser.selectedTab);
   ok(

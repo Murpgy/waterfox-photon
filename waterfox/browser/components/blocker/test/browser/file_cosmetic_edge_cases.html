@@ -1,0 +1,62 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>Blocker cosmetic edge cases</title>
+</head>
+<body>
+<div id="top-procedural">top procedural target</div>
+<div id="keep">page content</div>
+<iframe id="child-frame" src="file_cosmetic_subframe.html"></iframe>
+<script>
+  const frame = document.getElementById("child-frame");
+  const marker = document.documentElement;
+
+  function updateFrameState() {
+    try {
+      const doc = frame.contentDocument;
+      if (!doc) {
+        return;
+      }
+      marker.dataset.frameProceduralRemoved = String(
+        !doc.getElementById("frame-procedural")
+      );
+      const generic = doc.getElementById("frame-generic");
+      marker.dataset.frameGenericHidden = String(
+        !!generic &&
+          frame.contentWindow.getComputedStyle(generic).display === "none"
+      );
+    } catch (e) {
+      marker.dataset.frameStateError = String(e);
+    }
+  }
+  frame.addEventListener("load", updateFrameState);
+  window.setInterval(updateFrameState, 50);
+
+  // Two mutations in separate callbacks while the 250ms query throttle is
+  // active: both classes must be hidden.
+  window.setTimeout(() => {
+    for (const [id, cls] of [
+      ["mutation-1", "wf-generic-1"],
+      ["mutation-2", "wf-generic-2"],
+    ]) {
+      const el = document.createElement("div");
+      el.id = id;
+      el.className = cls;
+      el.textContent = id;
+      document.body.appendChild(el);
+    }
+  }, 200);
+
+  // The second mutation happens in a later task, while the first one's query
+  // timer is still pending.
+  window.setTimeout(() => {
+    const el = document.createElement("div");
+    el.id = "mutation-3";
+    el.className = "wf-generic-3";
+    el.textContent = "mutation three";
+    document.body.appendChild(el);
+  }, 260);
+</script>
+</body>
+</html>

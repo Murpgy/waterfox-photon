@@ -383,9 +383,13 @@ export class WaterfoxBlockerChild extends JSWindowActorChild {
     this._pendingInitialResourcesURI = documentURI;
     this._flushInitialResources();
 
+    // Only retry an empty response when the parent had no engine yet. An empty
+    // response from a ready engine is authoritative and retrying it would
+    // duplicate the cosmetic query for every clean page and frame.
     if (
       this._isInitialResourcesResponseEmpty(resources) &&
-      !hadInjectedScript
+      !hadInjectedScript &&
+      resources.engineReady === false
     ) {
       this._scheduleInitialResourcesRetry(doc);
     }
@@ -638,7 +642,7 @@ export class WaterfoxBlockerChild extends JSWindowActorChild {
   _setupProceduralActions(actions) {
     const doc = this.document;
     const contentWin = this.contentWindow;
-    if (!doc || !contentWin || !this._isTopLevelDocument()) {
+    if (!doc || !contentWin) {
       return;
     }
 
@@ -1066,20 +1070,12 @@ export class WaterfoxBlockerChild extends JSWindowActorChild {
     }
   }
 
-  _isTopLevelDocument() {
-    try {
-      return this.browsingContext === this.browsingContext?.top;
-    } catch (_) {
-      return false;
-    }
-  }
-
   /**
    * @param {string[]} exceptions
    */
   _setupGenericHideObserver(exceptions) {
     const doc = this.document;
-    if (!doc || !this._isTopLevelDocument()) {
+    if (!doc) {
       return;
     }
 
@@ -1119,17 +1115,19 @@ export class WaterfoxBlockerChild extends JSWindowActorChild {
         return;
       }
 
-      if (this._mutationTimeout) {
-        return;
-      }
-
       // Extract tokens immediately so we hold only strings, not DOM nodes.
+      // Always accumulate deltas, even while a query is already scheduled, so
+      // mutations arriving in a burst are not silently dropped.
       const delta = this._extractDeltaFromMutations(mutations);
       if (delta.classes.length) {
         this._pendingClasses.push(...delta.classes);
       }
       if (delta.ids.length) {
         this._pendingIds.push(...delta.ids);
+      }
+
+      if (this._mutationTimeout) {
+        return;
       }
 
       this._mutationTimeout = contentWin.setTimeout(() => {

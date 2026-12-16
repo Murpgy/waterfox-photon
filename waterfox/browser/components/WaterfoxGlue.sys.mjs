@@ -122,8 +122,11 @@ export const WaterfoxGlue = {
       console.error("WaterfoxBlockerService startup init failed", error)
     );
 
-    Services.obs.addObserver(this, "browser-first-window-ready");
     Services.obs.addObserver(this, "browser-delayed-startup-finished");
+  },
+
+  onFirstWindowReady() {
+    WaterfoxGlue.initDelayed();
   },
 
   initDelayed() {
@@ -147,10 +150,6 @@ export const WaterfoxGlue = {
 
   observe(subject, topic) {
     switch (topic) {
-      case "browser-first-window-ready":
-        this.initDelayed();
-        break;
-
       case "browser-delayed-startup-finished":
         this.initDelayed();
         lazy.LiveBookmarksUI.onWindowOpened(subject);

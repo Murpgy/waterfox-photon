@@ -595,16 +595,30 @@ for (let [id, pref] of [
   });
 }
 
-for (let pref of DOH_GROUP_BLURB_PREFS) {
-  Services.prefs.addObserver(pref, onDohGroupBlurbPrefChange);
+let dohGroupBlurbObserversRegistered = false;
+function addDohGroupBlurbObservers() {
+  if (dohGroupBlurbObserversRegistered) {
+    return;
+  }
+  dohGroupBlurbObserversRegistered = true;
+  for (let pref of DOH_GROUP_BLURB_PREFS) {
+    Services.prefs.addObserver(pref, onDohGroupBlurbPrefChange);
+  }
 }
-globalThis.addEventListener?.(
-  "pagehide",
-  () => {
-    for (let pref of DOH_GROUP_BLURB_PREFS) {
-      Services.prefs.removeObserver(pref, onDohGroupBlurbPrefChange);
-    }
-  },
-  { once: true }
-);
+function removeDohGroupBlurbObservers() {
+  if (!dohGroupBlurbObserversRegistered) {
+    return;
+  }
+  dohGroupBlurbObserversRegistered = false;
+  for (let pref of DOH_GROUP_BLURB_PREFS) {
+    Services.prefs.removeObserver(pref, onDohGroupBlurbPrefChange);
+  }
+}
+addDohGroupBlurbObservers();
+globalThis.addEventListener?.("pagehide", removeDohGroupBlurbObservers);
+globalThis.addEventListener?.("pageshow", event => {
+  if (event.persisted) {
+    addDohGroupBlurbObservers();
+  }
+});
 updateDohGroupBlurbs();

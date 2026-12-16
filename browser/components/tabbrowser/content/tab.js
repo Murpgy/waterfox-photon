@@ -479,12 +479,19 @@
         if (this._warmupTimer) {
           this.ownerGlobal.clearTimeout(this._warmupTimer);
         }
+        this._warmupTarget = tabToWarm;
         this._warmupTimer = this.ownerGlobal.setTimeout(() => {
           this._warmupTimer = null;
+          const target = this._warmupTarget || tabToWarm;
+          this._warmupTarget = null;
           if (this.isConnected && this.visible) {
-            gBrowser.warmupTab(tabToWarm);
+            gBrowser.warmupTab(target);
           }
         }, 100);
+      } else if (this._warmupTimer) {
+        // The pointer moved within this tab (for example from the tab body to
+        // its close button) while the warmup timer is pending.
+        this._warmupTarget = tabToWarm;
       }
     }
 
@@ -513,6 +520,7 @@
           this.ownerGlobal.clearTimeout(this._warmupTimer);
           this._warmupTimer = null;
         }
+        this._warmupTarget = null;
         this._mouseleave();
       }
     }

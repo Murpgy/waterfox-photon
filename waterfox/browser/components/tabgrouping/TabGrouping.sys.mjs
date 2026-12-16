@@ -139,6 +139,13 @@ export const TabGrouping = {
     if (this._lastActiveTab?.documentGlobal === win) {
       this._lastActiveTab = null;
     }
+    for (const tab of [...this._pendingTimers.keys()]) {
+      try {
+        if (tab.documentGlobal === win) {
+          this._cancelPendingForTab(tab);
+        }
+      } catch (_e) {}
+    }
   },
 
   _onTabActivated(tab) {

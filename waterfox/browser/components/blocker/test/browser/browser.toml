@@ -6,6 +6,12 @@ support-files = ["head.js"]
 
 support-files = ["file_native_blocker.sjs", "file_native_scheduling.sjs"]
 
+["browser_cosmetic_edge_cases.js"]
+support-files = [
+  "file_cosmetic_edge_cases.html",
+  "file_cosmetic_subframe.html",
+]
+
 ["browser_early_scriptlet_injection.js"]
 support-files = ["file_early_scriptlet_injection.html", "file_native_blocker.sjs"]
 
