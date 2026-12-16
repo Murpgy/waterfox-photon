@@ -998,12 +998,16 @@ void TrackBuffersManager::DoSpillData(const TimeUnit& aPlaybackTime,
     }
   }
 
-  candidates.Sort([](const SpillCandidate& aLHS, const SpillCandidate& aRHS) {
-    if (aLHS.mOutsideWindow != aRHS.mOutsideWindow) {
-      return aLHS.mOutsideWindow;
+  struct SpillCandidateLessThan {
+    bool LessThan(const SpillCandidate& aLHS,
+                  const SpillCandidate& aRHS) const {
+      if (aLHS.mOutsideWindow != aRHS.mOutsideWindow) {
+        return aLHS.mOutsideWindow;
+      }
+      return aLHS.mDistance > aRHS.mDistance;
     }
-    return aLHS.mDistance > aRHS.mDistance;
-  });
+  };
+  candidates.Sort(SpillCandidateLessThan());
 
   int64_t spilled = 0;
   AutoTArray<TrackData*, 2> touchedTracks;
