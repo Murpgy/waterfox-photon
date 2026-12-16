@@ -1735,6 +1735,12 @@ impl RenderBackend {
             // new_frame_ready callback below) has the right flags.
             let msg = ResultMsg::PublishPipelineInfo(doc.updated_pipeline_info());
             self.result_tx.send(msg).unwrap();
+        } else if !doc.removed_pipelines.is_empty() {
+            // Pipeline removals must reach the compositor even when this
+            // transaction did not build or request a frame (for example on a
+            // hidden or minimized window), otherwise texture holders leak.
+            let msg = ResultMsg::PublishPipelineInfo(doc.updated_pipeline_info());
+            self.result_tx.send(msg).unwrap();
         }
 
         drain_filter(

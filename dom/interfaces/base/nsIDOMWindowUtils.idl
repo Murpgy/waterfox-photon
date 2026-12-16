@@ -1993,6 +1993,13 @@ interface nsIDOMWindowUtils : nsISupports {
   void terminateGPUProcess();
 
   /**
+   * Restart the GPU process as a user-initiated action. Unlike
+   * terminateGPUProcess(), this is not treated as a crash for fallback
+   * decisions.
+   */
+  void restartGPUProcess();
+
+  /**
     * Returns the GPU process pid, or -1 if there is no GPU process.
     */
   readonly attribute int32_t gpuProcessPid;

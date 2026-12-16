@@ -4224,6 +4224,15 @@ nsDOMWindowUtils::TerminateGPUProcess() {
 }
 
 NS_IMETHODIMP
+nsDOMWindowUtils::RestartGPUProcess() {
+  GPUProcessManager* pm = GPUProcessManager::Get();
+  if (pm) {
+    pm->RestartProcessForUser();
+  }
+  return NS_OK;
+}
+
+NS_IMETHODIMP
 nsDOMWindowUtils::GetGpuProcessPid(int32_t* aPid) {
   GPUProcessManager* pm = GPUProcessManager::Get();
   if (pm) {

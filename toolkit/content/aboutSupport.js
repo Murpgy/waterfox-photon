@@ -599,7 +599,11 @@ var snapshotFormatters = {
         gpuProcessKillButton = $.new("button");
 
         gpuProcessKillButton.addEventListener("click", function () {
-          windowUtils.terminateGPUProcess();
+          if (typeof windowUtils.restartGPUProcess === "function") {
+            windowUtils.restartGPUProcess();
+          } else {
+            windowUtils.terminateGPUProcess();
+          }
         });
 
         document.l10n.setAttributes(

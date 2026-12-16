@@ -28,6 +28,11 @@ class MemoryReportingProcess {
   // Return true if the process is still alive, false otherwise.
   virtual bool IsAlive() const = 0;
 
+  // Return true if this is a content process. Content processes receive the
+  // parent's heap-minimize notifications via memory-pressure, so they do not
+  // need a second minimize cycle when a memory report is requested.
+  virtual bool IsContentProcess() const { return false; }
+
   // Initiate a memory report request, returning true if a report was
   // successfully initiated and false otherwise.
   virtual bool SendRequestMemoryReport(

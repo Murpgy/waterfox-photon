@@ -5,6 +5,7 @@
 #include "gtest/gtest.h"
 
 #include "Common.h"
+#include "SurfaceCache.h"
 #include "imgIContainer.h"
 #include "ImageFactory.h"
 #include "mozilla/gfx/2D.h"
@@ -12,6 +13,7 @@
 #include "mozilla/StaticPrefs_image.h"
 #include "nsIInputStream.h"
 #include "nsString.h"
+#include "prsystem.h"
 #include "ProgressTracker.h"
 
 using namespace mozilla;
@@ -22,6 +24,17 @@ class ImageSurfaceCache : public ::testing::Test {
  protected:
   AutoInitializeImageLib mInit;
 };
+
+TEST_F(ImageSurfaceCache, LargeSurfaceCapacity) {
+  // On machines with at least 2 GiB of RAM the duplicate cache (factor 2 +
+  // whole-image) must still be able to hold a 8192x8192 RGBA surface (256
+  // MiB); otherwise normal native-size image decodes fail outright.
+  if (PR_GetPhysicalMemorySize() >= 2ULL * 1024 * 1024 * 1024) {
+    EXPECT_GE(SurfaceCache::MaximumCapacity(), 256u * 1024 * 1024);
+    EXPECT_TRUE(SurfaceCache::CanHold(IntSize(8192, 8192)));
+  }
+  EXPECT_TRUE(SurfaceCache::CanHold(IntSize(2048, 2048)));
+}
 
 TEST_F(ImageSurfaceCache, Factor2) {
   ImageTestCase testCase = GreenPNGTestCase();

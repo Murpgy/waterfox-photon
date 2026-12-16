@@ -290,6 +290,9 @@ void ScriptPreloader::ReleaseMemory() {
   }
 
   mScripts.Clear();
+  if (mChildCache) {
+    mChildCache->ReleaseMemory();
+  }
 }
 
 void ScriptPreloader::StartCacheWriteIfReady() {
@@ -452,6 +455,10 @@ void ScriptPreloader::FinishContentStartup() {
   if (mChildActor) {
     mChildActor->SendScriptsAndFinalize(mScripts);
   }
+
+  // The script data for this process has been sent to the parent; the cache
+  // map is no longer needed for saving and may be released on defrag.
+  mSaveComplete = true;
 
 #ifdef XP_WIN
   // Record the amount of USS at startup. This is Windows-only for now,
@@ -948,6 +955,12 @@ void ScriptPreloader::CacheWriteComplete() {
   mSaveThread->AsyncShutdown();
   mSaveThread = nullptr;
   mSaveComplete = true;
+
+  if (mChildCache) {
+    // The child cache is written on the same save thread before we are
+    // notified; mark it complete so memory-defragment can release its map.
+    mChildCache->mSaveComplete = true;
+  }
 
   nsCOMPtr<nsIAsyncShutdownClient> barrier = GetShutdownBarrier();
   barrier->RemoveBlocker(this);

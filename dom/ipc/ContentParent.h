@@ -434,6 +434,7 @@ class ContentParent final : public PContentParent,
     return mLifecycleState == LifecycleState::LAUNCHING;
   }
   bool IsAlive() const override;
+  bool IsContentProcess() const override { return true; }
   bool IsInitialized() const;
   bool IsSignaledImpendingShutdown() const {
     return mIsSignaledImpendingShutdown;

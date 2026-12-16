@@ -2576,6 +2576,11 @@ mozilla::ipc::IPCResult ContentChild::RecvMemoryPressureStop() {
   return IPC_OK();
 }
 
+mozilla::ipc::IPCResult ContentChild::RecvMemoryDefragment() {
+  NotifyMemoryPressure("memory-defragment", nullptr);
+  return IPC_OK();
+}
+
 mozilla::ipc::IPCResult ContentChild::RecvActivateA11y(uint64_t aCacheDomains) {
 #ifdef ACCESSIBILITY
   // Start accessibility in content process if it's running in chrome

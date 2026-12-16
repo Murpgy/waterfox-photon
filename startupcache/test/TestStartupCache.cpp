@@ -9,6 +9,8 @@
 
 #include "nsDirectoryServiceDefs.h"
 #include "nsIOutputStream.h"
+#include "nsIObserverService.h"
+#include "nsServiceManagerUtils.h"
 #include "nsISupports.h"
 #include "nsIStorageStream.h"
 #include "nsIObjectInputStream.h"
@@ -85,6 +87,38 @@ TEST_F(TestStartupCache, StartupWriteRead) {
   rv = sc->PutBuffer(id, mozilla::UniqueFreePtr<char[]>(strdup(buf)),
                      strlen(buf) + 1);
   EXPECT_NS_SUCCEEDED(rv);
+
+  rv = sc->GetBuffer(id, &outbuf, &len);
+  EXPECT_NS_SUCCEEDED(rv);
+  EXPECT_STREQ(buf, outbuf);
+
+  rv = sc->ResetStartupWriteTimerAndLock();
+  EXPECT_NS_SUCCEEDED(rv);
+  WaitForStartupTimer();
+
+  rv = sc->GetBuffer(id, &outbuf, &len);
+  EXPECT_NS_SUCCEEDED(rv);
+  EXPECT_STREQ(buf, outbuf);
+}
+
+TEST_F(TestStartupCache, MemoryDefragmentPreservesCache) {
+  nsresult rv;
+  StartupCache* sc = StartupCache::GetSingleton();
+  ASSERT_TRUE(sc);
+
+  const char* buf = "persist across memory defragment";
+  const char* id = "defrag-id";
+  const char* outbuf;
+  uint32_t len;
+
+  rv = sc->PutBuffer(id, mozilla::UniqueFreePtr<char[]>(strdup(buf)),
+                     strlen(buf) + 1);
+  EXPECT_NS_SUCCEEDED(rv);
+
+  nsCOMPtr<nsIObserverService> obs =
+      do_GetService("@mozilla.org/observer-service;1");
+  ASSERT_TRUE(obs);
+  obs->NotifyObservers(nullptr, "memory-defragment", nullptr);
 
   rv = sc->GetBuffer(id, &outbuf, &len);
   EXPECT_NS_SUCCEEDED(rv);

@@ -22,6 +22,7 @@
 #include "mozilla/webrender/WebRenderAPI.h"
 #include "mozilla/webrender/WebRenderTypes.h"
 #include "nsTArray.h"
+#include "nsThreadUtils.h"
 
 namespace mozilla {
 namespace layers {
@@ -821,9 +822,10 @@ void AsyncImagePipelineManager::ProcessPipelineRemoved(
 
 void AsyncImagePipelineManager::SweepDestroyedPipelines() {
   if (!CompositorThreadHolder::IsInCompositorThread()) {
+    RefPtr<AsyncImagePipelineManager> self = this;
     layers::CompositorThread()->Dispatch(
-        NewRunnableMethod("SweepDestroyedPipelines", this,
-                          &AsyncImagePipelineManager::SweepDestroyedPipelines));
+        NS_NewRunnableFunction("SweepDestroyedPipelines",
+                               [self]() { self->SweepDestroyedPipelines(); }));
     return;
   }
 
@@ -845,6 +847,7 @@ void AsyncImagePipelineManager::SweepDestroyedPipelines() {
     ProcessPipelineRemoved(pipelineId,
                            wr::RenderedFrameId(lastCompletedFrameId));
   }
+  CheckForTextureHostsNotUsedByGPU();
 }
 
 void AsyncImagePipelineManager::CheckForTextureHostsNotUsedByGPU() {

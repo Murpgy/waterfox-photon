@@ -716,7 +716,11 @@ function doDefrag() {
 }
 
 function doRestartGpuProcess() {
-  window.windowUtils.terminateGPUProcess();
+  if (typeof window.windowUtils.restartGPUProcess === "function") {
+    window.windowUtils.restartGPUProcess();
+  } else {
+    window.windowUtils.terminateGPUProcess();
+  }
   updateMainAndFooter(
     "GPU process restart requested",
     SHOW_TIMESTAMP,

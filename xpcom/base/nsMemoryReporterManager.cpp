@@ -2174,8 +2174,11 @@ bool nsMemoryReporterManager::StartChildReport(
     }
   }
 #endif
-  return aChild->SendRequestMemoryReport(
-      aState->mGeneration, aState->mAnonymize, aState->mMinimize, dmdFileDesc);
+  // During MinimizeMemoryUsage the parent's memory-pressure notifications are
+  // forwarded to content processes; avoid a second minimize cycle in them.
+  const bool minimize = aState->mMinimize && !aChild->IsContentProcess();
+  return aChild->SendRequestMemoryReport(aState->mGeneration, aState->mAnonymize,
+                                         minimize, dmdFileDesc);
 }
 
 void nsMemoryReporterManager::EndProcessReport(uint32_t aGeneration,

@@ -963,12 +963,25 @@ void GPUProcessManager::NotifyListenersOnCompositeDeviceReset() {
 void GPUProcessManager::OnProcessUnexpectedShutdown(GPUProcessHost* aHost) {
   MOZ_ASSERT(mProcess && mProcess == aHost);
 
-  if (StaticPrefs::layers_gpu_process_crash_also_crashes_browser()) {
+  // A user-initiated restart (e.g. about:memory's "Restart GPU process")
+  // follows the same shutdown path, but must not count as a crash or feed
+  // the unstable-launch fallback logic.
+  const bool userInitiatedRestart = mUserInitiatedRestart;
+  mUserInitiatedRestart = false;
+
+  if (!userInitiatedRestart &&
+      StaticPrefs::layers_gpu_process_crash_also_crashes_browser()) {
     MOZ_CRASH("GPU process crashed and pref is set to crash the browser.");
   }
 
   CompositorManagerChild::OnGPUProcessLost(aHost->GetProcessToken());
   DestroyProcess(/* aUnexpectedShutdown */ true);
+
+  if (userInitiatedRestart) {
+    mUnstableProcessAttempts = 0;
+    HandleProcessLost();
+    return;
+  }
 
   // If the process didn't live long enough, increment our unstable attempts
   // counter so that we don't end up in a restart loop. If the process did live
@@ -1218,6 +1231,27 @@ void GPUProcessManager::KillProcess(bool aGenerateMinidump) {
   }
 
   mProcess->KillProcess(aGenerateMinidump);
+}
+
+void GPUProcessManager::RestartProcessForUser() {
+  if (!NS_IsMainThread()) {
+    RefPtr<Runnable> task = mTaskFactory.NewRunnableMethod(
+        &GPUProcessManager::RestartProcessForUser);
+    NS_DispatchToMainThread(task.forget());
+    return;
+  }
+
+  if (!mProcess) {
+    return;
+  }
+
+  // If the process is already dying, don't queue another restart flag that
+  // could misattribute a later real crash.
+  if (mUserInitiatedRestart) {
+    return;
+  }
+  mUserInitiatedRestart = true;
+  mProcess->KillProcess(/* aGenerateMinidump */ false);
 }
 
 void GPUProcessManager::CrashProcess() {

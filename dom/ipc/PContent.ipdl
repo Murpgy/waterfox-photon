@@ -789,6 +789,7 @@ child:
     // memory-pressure and memory-pressure-stop notifications.
     async MemoryPressure(nsString reason);
     async MemoryPressureStop();
+    async MemoryDefragment();
 
     async ApplicationBackground();
     async ApplicationForeground();

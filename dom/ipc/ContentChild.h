@@ -354,6 +354,7 @@ class ContentChild final : public PContentChild,
  public:
   mozilla::ipc::IPCResult RecvMemoryPressure(const nsString& reason);
   mozilla::ipc::IPCResult RecvMemoryPressureStop();
+  mozilla::ipc::IPCResult RecvMemoryDefragment();
 
   mozilla::ipc::IPCResult RecvActivateA11y(uint64_t aCacheDomains);
   mozilla::ipc::IPCResult RecvShutdownA11y();

@@ -608,6 +608,7 @@ static const char* sObserverTopics[] = {
     "application-foreground",
     "memory-pressure",
     "memory-pressure-stop",
+    "memory-defragment",
     "child-gc-request",
     "child-cc-request",
     "child-mmu-request",
@@ -3952,6 +3953,8 @@ ContentParent::Observe(nsISupports* aSubject, const char* aTopic,
     (void)SendMemoryPressure(nsDependentString(aData));
   } else if (!strcmp(aTopic, "memory-pressure-stop")) {
     (void)SendMemoryPressureStop();
+  } else if (!strcmp(aTopic, "memory-defragment")) {
+    (void)SendMemoryDefragment();
   } else if (!strcmp(aTopic, "application-background")) {
     (void)SendApplicationBackground();
   } else if (!strcmp(aTopic, "application-foreground")) {

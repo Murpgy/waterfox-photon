@@ -2744,6 +2744,7 @@ interface nsIDOMWindowUtils extends nsISupports, Enums<typeof nsIDOMWindowUtils_
   respectDisplayPortSuppression(aEnabled: boolean): void;
   forceReflowInterrupt(): void;
   terminateGPUProcess(): void;
+  restartGPUProcess(): void;
   readonly gpuProcessPid: i32;
   readonly rddProcessPid: i32;
   getStorageUsage(aStorage: Storage): i64;

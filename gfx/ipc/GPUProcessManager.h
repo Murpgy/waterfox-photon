@@ -202,6 +202,10 @@ class GPUProcessManager final : public GPUProcessHost::Listener {
   // as well as for tests and diagnostics.
   void KillProcess(bool aGenerateMinidump = false);
 
+  // Restarts the GPU process on explicit user request (for example from
+  // about:memory). This is not treated as a crash for fallback decisions.
+  void RestartProcessForUser();
+
   // Invoked when we know we will shutdown (but before shutdown begins), to
   // avoid races with other shutdown observers.
   void StopBatteryObserving();
@@ -404,6 +408,7 @@ class GPUProcessManager final : public GPUProcessHost::Listener {
   uint64_t mProcessToken;
   bool mProcessStable = false;
   bool mProcessStableOnce = false;
+  bool mUserInitiatedRestart = false;
   Maybe<wr::WebRenderError> mLastError;
   Maybe<nsCString> mLastErrorMsg;
   GPUChild* mGPUChild;
