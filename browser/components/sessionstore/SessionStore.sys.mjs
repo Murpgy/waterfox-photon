@@ -3276,6 +3276,9 @@ var SessionStoreInternal = {
           }
           this._trimClosedGroups(this._windows[ix]);
         }
+        for (const winData of this._closedWindows) {
+          this._trimClosedGroups(winData);
+        }
         break;
       case "sessionstore.max_windows_undo":
         this._max_windows_undo = this._prefBranch.getIntPref(
@@ -3432,15 +3435,18 @@ var SessionStoreInternal = {
       return;
     }
 
-    const maxGroups = Math.max(1, this._max_tabs_undo);
-    const maxTabs = Math.max(1, this._max_tabs_undo * 10);
+    const maxGroups = Math.max(0, this._max_tabs_undo);
+    const maxTabs = Math.max(0, this._max_tabs_undo * 10);
+    // Never split the newest group, but when closed tab undo is disabled
+    // (`max_tabs_undo == 0`) no closed groups may be kept at all.
+    const minGroups = maxGroups > 0 ? 1 : 0;
     let totalTabs = groups.reduce(
       (sum, group) => sum + (group.tabs?.length || 0),
       0
     );
 
     while (
-      groups.length > 1 &&
+      groups.length > minGroups &&
       (groups.length > maxGroups || totalTabs > maxTabs)
     ) {
       // `unshift` puts the newest group first, so the oldest group is last.

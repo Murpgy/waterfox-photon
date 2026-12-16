@@ -492,16 +492,21 @@ var SessionHistoryInternal = {
       shEntry.docshellID = Components.ID(entry.docshellUUID);
     }
 
-    if (entry.structuredCloneState && entry.structuredCloneVersion) {
-      var stateData = Cc[
-        "@mozilla.org/docshell/structured-clone-container;1"
-      ].createInstance(Ci.nsIStructuredCloneContainer);
+    if (entry.structuredCloneVersion) {
+      // Read the lazy getter only once; materializing it performs a base64
+      // conversion of the serialized state.
+      const structuredCloneState = entry.structuredCloneState;
+      if (structuredCloneState) {
+        var stateData = Cc[
+          "@mozilla.org/docshell/structured-clone-container;1"
+        ].createInstance(Ci.nsIStructuredCloneContainer);
 
-      stateData.initFromBase64(
-        entry.structuredCloneState,
-        entry.structuredCloneVersion
-      );
-      shEntry.stateData = stateData;
+        stateData.initFromBase64(
+          structuredCloneState,
+          entry.structuredCloneVersion
+        );
+        shEntry.stateData = stateData;
+      }
     }
 
     if (entry.scrollRestorationIsManual) {

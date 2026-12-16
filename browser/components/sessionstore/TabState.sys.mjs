@@ -221,7 +221,11 @@ class _TabState {
           tabData.requestedIndex = value.requestedIndex;
         }
 
-        tabData.entries = this.processAboutRestartrequiredEnties(value.entries);
+        // Shallow-copy the entries array so later in-place history updates to
+        // the cache cannot mutate an already collected tab state.
+        tabData.entries = this.processAboutRestartrequiredEnties([
+          ...value.entries,
+        ]);
       } else if (!value && (key == "scroll" || key == "formdata")) {
         // [Bug 1554512]
 

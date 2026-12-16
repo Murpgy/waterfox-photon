@@ -1,10 +1,9 @@
 "use strict";
 
 /**
- * This test ensures that we correctly clean up the session state when
- * writing with isFinalWrite, which is used on shutdown. It tests that each
- * tab's shistory is capped to a maximum number of preceding and succeeding
- * entries.
+ * Tests that session history serialization is bounded for both recovery and
+ * final writes, that recovery writes restore the live state object, and that
+ * malformed or unrelated state is left untouched.
  */
 
 const { SessionWriter } = ChromeUtils.importESModule(
@@ -35,82 +34,297 @@ add_setup(async function () {
   registerCleanupFunction(() => SessionWriter.wipe());
 });
 
-function createSessionState(index) {
-  // Generate the tab state entries and set the one-based
-  // tab-state index to the middle session history entry.
-  let tabState = { entries: [], index };
-  for (let i = 0; i < MAX_ENTRIES; i++) {
+function createTabState(index, count = MAX_ENTRIES) {
+  const tabState = { entries: [], index };
+  for (let i = 0; i < count; i++) {
     tabState.entries.push({ url: URL + i });
   }
+  return tabState;
+}
 
-  return { windows: [{ tabs: [tabState] }] };
+function createSessionState(index) {
+  return { windows: [{ tabs: [createTabState(index)] }] };
+}
+
+function cappedTabState(tabState, lower, upper) {
+  const copy = structuredClone(tabState);
+  copy.entries = copy.entries.slice(lower, upper);
+  copy.index -= lower;
+  return copy;
 }
 
 async function writeAndParse(state, path, options = {}) {
-  // We clone here because `write` can change the data passed.
-  let data = structuredClone(state);
+  // We clone here because final writes can change the data passed.
+  const data = structuredClone(state);
   await SessionWriter.write(data, options);
   return IOUtils.readJSON(path, { decompress: true });
 }
 
 add_task(async function test_shistory_cap_none() {
-  let state = createSessionState(5);
+  const state = createSessionState(5);
 
   // Don't limit the number of shistory entries.
   await prepareWithLimit(-1, -1);
-
-  // Check that no caps are applied.
-  let diskState = await writeAndParse(state, Paths.clean, {
-    isFinalWrite: true,
-  });
-  Assert.deepEqual(state, diskState, "no cap applied");
+  for (const [path, options] of [
+    [Paths.recovery, {}],
+    [Paths.clean, { isFinalWrite: true }],
+  ]) {
+    const diskState = await writeAndParse(state, path, options);
+    Assert.deepEqual(state, diskState, "no cap applied");
+  }
 });
 
-add_task(async function test_shistory_cap_middle() {
-  let state = createSessionState(5);
+add_task(async function test_shistory_cap_middle_both_writes() {
+  const state = createSessionState(5);
+  const expected = structuredClone(state);
+  expected.windows[0].tabs[0] = cappedTabState(
+    expected.windows[0].tabs[0],
+    2,
+    8
+  );
+
   await prepareWithLimit(2, 3);
 
-  // Cap is only applied on clean shutdown.
-  let diskState = await writeAndParse(state, Paths.recovery);
-  Assert.deepEqual(state, diskState, "no cap applied");
+  // Recovery writes are capped too, unlike the historical final-only cap.
+  const recovery = await writeAndParse(state, Paths.recovery);
+  Assert.deepEqual(expected, recovery, "cap applied on recovery write");
 
-  // Check that the right number of shistory entries was discarded
-  // and the shistory index updated accordingly.
-  diskState = await writeAndParse(state, Paths.clean, { isFinalWrite: true });
-  let tabState = state.windows[0].tabs[0];
-  tabState.entries = tabState.entries.slice(2, 8);
-  tabState.index = 3;
-  Assert.deepEqual(state, diskState, "cap applied");
+  const final = await writeAndParse(state, Paths.clean, { isFinalWrite: true });
+  Assert.deepEqual(expected, final, "cap applied on final write");
 });
 
 add_task(async function test_shistory_cap_lower_bound() {
-  let state = createSessionState(1);
+  const state = createSessionState(1);
+  const expected = structuredClone(state);
+  expected.windows[0].tabs[0] = cappedTabState(
+    expected.windows[0].tabs[0],
+    0,
+    6
+  );
   await prepareWithLimit(5, 5);
 
-  // Cap is only applied on clean shutdown.
-  let diskState = await writeAndParse(state, Paths.recovery);
-  Assert.deepEqual(state, diskState, "no cap applied");
-
-  // Check that the right number of shistory entries was discarded.
-  diskState = await writeAndParse(state, Paths.clean, { isFinalWrite: true });
-  let tabState = state.windows[0].tabs[0];
-  tabState.entries = tabState.entries.slice(0, 6);
-  Assert.deepEqual(state, diskState, "cap applied");
+  Assert.deepEqual(
+    await writeAndParse(state, Paths.recovery),
+    expected,
+    "recovery cap applied near start of history"
+  );
+  Assert.deepEqual(
+    await writeAndParse(state, Paths.clean, { isFinalWrite: true }),
+    expected,
+    "final cap applied near start of history"
+  );
 });
 
 add_task(async function test_shistory_cap_upper_bound() {
-  let state = createSessionState(MAX_ENTRIES);
+  const state = createSessionState(MAX_ENTRIES);
+  const expected = structuredClone(state);
+  expected.windows[0].tabs[0] = cappedTabState(
+    expected.windows[0].tabs[0],
+    3,
+    MAX_ENTRIES
+  );
   await prepareWithLimit(5, 5);
 
-  // Cap is only applied on clean shutdown.
-  let diskState = await writeAndParse(state, Paths.recovery);
-  Assert.deepEqual(state, diskState, "no cap applied");
+  Assert.deepEqual(
+    await writeAndParse(state, Paths.recovery),
+    expected,
+    "recovery cap applied near end of history"
+  );
+  Assert.deepEqual(
+    await writeAndParse(state, Paths.clean, { isFinalWrite: true }),
+    expected,
+    "final cap applied near end of history"
+  );
+});
 
-  // Check that the right number of shistory entries was discarded
-  // and the shistory index updated accordingly.
-  diskState = await writeAndParse(state, Paths.clean, { isFinalWrite: true });
-  let tabState = state.windows[0].tabs[0];
-  tabState.entries = tabState.entries.slice(3);
-  tabState.index = 6;
-  Assert.deepEqual(state, diskState, "cap applied");
+add_task(async function test_shistory_zero_back_and_forward() {
+  const state = createSessionState(5);
+  const expected = structuredClone(state);
+  expected.windows[0].tabs[0] = cappedTabState(
+    expected.windows[0].tabs[0],
+    4,
+    5
+  );
+  await prepareWithLimit(0, 0);
+
+  Assert.deepEqual(
+    await writeAndParse(state, Paths.recovery),
+    expected,
+    "zero limits keep only the current entry"
+  );
+});
+
+add_task(async function test_shistory_only_forward_and_only_back() {
+  // Keep everything from the start through the current entry.
+  let state = createSessionState(5);
+  let expected = structuredClone(state);
+  expected.windows[0].tabs[0] = cappedTabState(
+    expected.windows[0].tabs[0],
+    0,
+    5
+  );
+  await prepareWithLimit(-1, 0);
+  Assert.deepEqual(
+    await writeAndParse(state, Paths.recovery),
+    expected,
+    "unlimited back, zero forward"
+  );
+
+  // Keep the current entry and everything after it.
+  state = createSessionState(5);
+  expected = structuredClone(state);
+  expected.windows[0].tabs[0] = cappedTabState(
+    expected.windows[0].tabs[0],
+    4,
+    MAX_ENTRIES
+  );
+  await prepareWithLimit(0, -1);
+  Assert.deepEqual(
+    await writeAndParse(state, Paths.recovery),
+    expected,
+    "zero back, unlimited forward"
+  );
+});
+
+add_task(async function test_recovery_write_restores_live_state() {
+  const state = createSessionState(5);
+  const originalEntries = state.windows[0].tabs[0].entries;
+  const originalIndex = state.windows[0].tabs[0].index;
+  await prepareWithLimit(2, 3);
+
+  await SessionWriter.write(state, {});
+
+  Assert.equal(
+    state.windows[0].tabs[0].entries,
+    originalEntries,
+    "recovery write restores the original entries array reference"
+  );
+  Assert.equal(
+    state.windows[0].tabs[0].index,
+    originalIndex,
+    "recovery write restores the original index"
+  );
+  Assert.equal(
+    state.windows[0].tabs[0].entries.length,
+    MAX_ENTRIES,
+    "live state keeps all entries after recovery write"
+  );
+});
+
+add_task(async function test_final_write_leaves_state_trimmed() {
+  const state = createSessionState(5);
+  await prepareWithLimit(2, 3);
+
+  await SessionWriter.write(state, { isFinalWrite: true });
+
+  Assert.equal(
+    state.windows[0].tabs[0].entries.length,
+    6,
+    "final write leaves the trimmed entries in place"
+  );
+  Assert.equal(state.windows[0].tabs[0].index, 3, "final write adjusts index");
+});
+
+add_task(async function test_multiple_windows_and_tabs() {
+  const state = {
+    windows: [
+      {
+        tabs: [
+          createTabState(1),
+          createTabState(5),
+          createTabState(MAX_ENTRIES),
+        ],
+      },
+      { tabs: [createTabState(3)] },
+    ],
+  };
+  const expected = structuredClone(state);
+  expected.windows[0].tabs[0] = cappedTabState(
+    expected.windows[0].tabs[0],
+    0,
+    3
+  );
+  expected.windows[0].tabs[1] = cappedTabState(
+    expected.windows[0].tabs[1],
+    2,
+    8
+  );
+  expected.windows[0].tabs[2] = cappedTabState(
+    expected.windows[0].tabs[2],
+    3,
+    MAX_ENTRIES
+  );
+  expected.windows[1].tabs[0] = cappedTabState(
+    expected.windows[1].tabs[0],
+    0,
+    5
+  );
+  await prepareWithLimit(2, 3);
+
+  Assert.deepEqual(
+    await writeAndParse(state, Paths.recovery),
+    expected,
+    "each tab in each window is capped independently"
+  );
+});
+
+add_task(async function test_malformed_and_unrelated_state_is_untouched() {
+  const state = {
+    windows: [
+      {
+        tabs: [
+          { entries: [{ url: URL + 0 }, { url: URL + 1 }] }, // no index
+          { entries: "not-an-array", index: 2 },
+          { index: 2 }, // no entries
+          { entries: [{ url: URL + 0 }], index: 0 },
+          { entries: [], index: 1 },
+        ],
+      },
+      {},
+      { tabs: null },
+    ],
+    closedWindows: [{ tabs: [createTabState(5)] }],
+    closedGroups: [{ tabs: [createTabState(5)] }],
+    custom: { foo: "bar" },
+  };
+  await prepareWithLimit(1, 1);
+
+  const diskState = await writeAndParse(state, Paths.recovery);
+
+  Assert.deepEqual(
+    diskState.windows[0].tabs[0],
+    state.windows[0].tabs[0],
+    "tabs without an index are untouched"
+  );
+  Assert.deepEqual(
+    diskState.windows[0].tabs[1],
+    state.windows[0].tabs[1],
+    "non-array entries are untouched"
+  );
+  Assert.deepEqual(
+    diskState.windows[0].tabs[2],
+    state.windows[0].tabs[2],
+    "tabs without entries are untouched"
+  );
+  Assert.deepEqual(
+    diskState.windows[0].tabs[3],
+    state.windows[0].tabs[3],
+    "index zero does not trigger truncation"
+  );
+  Assert.deepEqual(
+    diskState.windows[0].tabs[4],
+    state.windows[0].tabs[4],
+    "empty entries are untouched"
+  );
+  Assert.deepEqual(
+    diskState.closedWindows,
+    state.closedWindows,
+    "closed windows are not sliced"
+  );
+  Assert.deepEqual(
+    diskState.closedGroups,
+    state.closedGroups,
+    "closed groups are not sliced"
+  );
+  Assert.deepEqual(diskState.custom, state.custom, "other state is preserved");
 });

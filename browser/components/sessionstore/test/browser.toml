@@ -424,3 +424,5 @@ skip-if = [
 ["browser_windowStateContainer.js"]
 
 ["browser_wireframe_basic.js"]
+
+["browser_state_edge_cases.js"]
