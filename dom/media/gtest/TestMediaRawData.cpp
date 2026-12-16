@@ -8,6 +8,8 @@
 #include <cstring>
 
 #include "MediaData.h"
+#include "mozilla/RefPtr.h"
+#include "nsTArray.h"
 
 using namespace mozilla;
 using mozilla::media::TimeUnit;

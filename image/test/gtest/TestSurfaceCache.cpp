@@ -30,7 +30,8 @@ TEST_F(ImageSurfaceCache, LargeSurfaceCapacity) {
   // whole-image) must still be able to hold a 8192x8192 RGBA surface (256
   // MiB); otherwise normal native-size image decodes fail outright.
   if (PR_GetPhysicalMemorySize() >= 2ULL * 1024 * 1024 * 1024) {
-    EXPECT_GE(SurfaceCache::MaximumCapacity(), 256u * 1024 * 1024);
+    constexpr size_t kLargeSurfaceBytes = 256 * 1024 * 1024;
+    EXPECT_GE(SurfaceCache::MaximumCapacity(), kLargeSurfaceBytes);
     EXPECT_TRUE(SurfaceCache::CanHold(IntSize(8192, 8192)));
   }
   EXPECT_TRUE(SurfaceCache::CanHold(IntSize(2048, 2048)));
