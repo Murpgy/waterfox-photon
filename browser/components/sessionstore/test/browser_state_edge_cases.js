@@ -125,6 +125,55 @@ add_task(async function test_trim_closed_groups_edges() {
   }
 });
 
+add_task(async function test_history_state_stays_lazy_and_serializable() {
+  const tab = await BrowserTestUtils.openNewForegroundTab(
+    gBrowser,
+    "https://example.com/"
+  );
+  try {
+    await SpecialPowers.spawn(tab.linkedBrowser, [], () => {
+      content.history.replaceState(
+        { marker: "edge-case" },
+        "",
+        "/state-edge-case"
+      );
+    });
+    const key = tab.linkedBrowser.permanentKey;
+    await TestUtils.waitForCondition(
+      () =>
+        TabStateCache.get(key)?.history?.entries?.some(
+          entry => entry.structuredCloneVersion
+        ),
+      "history cache contains a structured clone state"
+    );
+
+    const cache = TabStateCache.get(key);
+    const entry = cache.history.entries.find(e => e.structuredCloneVersion);
+    const desc = Object.getOwnPropertyDescriptor(entry, "structuredCloneState");
+    Assert.ok(desc?.get, "structuredCloneState is exposed as a lazy getter");
+    Assert.ok(desc.enumerable, "the lazy getter stays enumerable for JSON");
+
+    const firstRead = entry.structuredCloneState;
+    Assert.ok(
+      typeof firstRead === "string" && firstRead.length > 0,
+      "reading the getter materializes a base64 string"
+    );
+    const serialized = JSON.parse(JSON.stringify(entry));
+    Assert.equal(
+      serialized.structuredCloneState,
+      firstRead,
+      "JSON serialization uses the same encoded state"
+    );
+    Assert.equal(
+      serialized.structuredCloneVersion,
+      entry.structuredCloneVersion,
+      "structuredCloneVersion is serialized"
+    );
+  } finally {
+    BrowserTestUtils.removeTab(tab);
+  }
+});
+
 add_task(async function test_collected_tab_state_decoupled_from_cache() {
   const tab = await BrowserTestUtils.openNewForegroundTab(
     gBrowser,
