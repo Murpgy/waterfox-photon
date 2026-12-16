@@ -25,7 +25,6 @@ add_task(async function test_tab_numbers_after_moves_inserts_and_closes() {
     for (let i = 0; i < 4; i++) {
       const tab = BrowserTestUtils.addTab(gBrowser, `about:blank?tabnum=${i}`);
       addedTabs.push(tab);
-      await BrowserTestUtils.browserLoaded(tab.linkedBrowser);
     }
     checkNumbers("after insert");
 
@@ -52,7 +51,6 @@ add_task(async function test_tab_numbers_after_moves_inserts_and_closes() {
     // Insert a tab in the middle; following tabs must renumber.
     const inserted = gBrowser.addTrustedTab("about:blank", { tabIndex: 1 });
     addedTabs.push(inserted);
-    await BrowserTestUtils.browserLoaded(inserted.linkedBrowser);
     checkNumbers("after inserting at index 1");
 
     // Moving to the same position should not corrupt numbering.
@@ -75,8 +73,6 @@ add_task(async function test_tab_numbers_are_kept_without_counter_pref() {
   const tabA = BrowserTestUtils.addTab(gBrowser, "about:blank?tabnum=off-a");
   const tabB = BrowserTestUtils.addTab(gBrowser, "about:blank?tabnum=off-b");
   try {
-    await BrowserTestUtils.browserLoaded(tabA.linkedBrowser);
-    await BrowserTestUtils.browserLoaded(tabB.linkedBrowser);
     for (let i = 0; i < gBrowser.tabs.length; i++) {
       Assert.equal(
         gBrowser.tabs[i].getAttribute("data-tab-number"),
