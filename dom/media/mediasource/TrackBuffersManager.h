@@ -319,6 +319,10 @@ class TrackBuffersManager final
       MOZ_REQUIRES(mTaskQueueCapability);
   void DoSpillData(const media::TimeUnit& aPlaybackTime, int64_t aTargetBytes)
       MOZ_REQUIRES(mTaskQueueCapability);
+  void RequestSpillFile();
+  void InstallSpillFile(PRFileDesc* aFD);
+  void SetSpillFileOnTaskQueue(PRFileDesc* aFD)
+      MOZ_REQUIRES(mTaskQueueCapability);
   bool EnsureSpillFile() MOZ_REQUIRES(mTaskQueueCapability);
   void CloseSpillFile();
   bool SpillSample(MediaRawData* aSample) MOZ_REQUIRES(mTaskQueueCapability);
@@ -602,8 +606,10 @@ class TrackBuffersManager final
   Maybe<media::TimeUnit> mFrameEndTimeBeforeRecreateDemuxer;
 
   // Lossless spill storage for media samples evicted from memory.
-  nsCOMPtr<nsIFile> mSpillFile;
   PRFileDesc* mSpillFD = nullptr;
+  bool mSpillFileRequested = false;
+  Maybe<media::TimeUnit> mPendingSpillPlayback;
+  int64_t mPendingSpillBytes = 0;
   uint64_t mSpillNextOffset = 0;
   uint64_t mSpillLimit = 0;
 };

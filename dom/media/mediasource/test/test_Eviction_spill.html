@@ -1,0 +1,132 @@
+<!DOCTYPE html>
+<html><head>
+<meta http-equiv="content-type" content="text/html; charset=windows-1252">
+  <title>MSE: lossless spill accounting, memory pressure and removal</title>
+  <script src="/tests/SimpleTest/SimpleTest.js"></script>
+  <script type="text/javascript" src="mediasource.js"></script>
+  <link rel="stylesheet" type="text/css" href="/tests/SimpleTest/test.css" />
+</head>
+<body>
+<pre id="test"><script class="testbody" type="text/javascript">
+
+SimpleTest.waitForExplicitFinish();
+
+addMSEPrefs(
+  ["media.mediasource.eviction_threshold.video", 250000],
+  ["media.mediasource.eviction_threshold.audio", 524288],
+  ["media.mediasource.spill_cache_max_mb", 32],
+  ["media.mediasource.memory_pressure_spill", true],
+  ["media.mediasource.memory_pressure_spill_min_kb", 1],
+  ["media.mediasource.eviction_spill", true],
+  ["media.autoplay.default", 0],
+  ["media.dormant-on-pause-timeout-ms", -1]
+);
+
+async function getVideoTrackInfo(ms) {
+  const debugData = await SpecialPowers.wrap(ms).mozDebugReaderData();
+  return debugData.demuxer.videoTrack;
+}
+
+async function waitForBufferSizeBelow(ms, aLimit, aLabel) {
+  let info;
+  for (let i = 0; i < 100; i++) {
+    info = await getVideoTrackInfo(ms);
+    if (info.bufferSize < aLimit) {
+      return info;
+    }
+    await wait(50);
+  }
+  return info;
+}
+
+runWithMSE(async (ms, el) => {
+  el.controls = true;
+  await once(ms, "sourceopen");
+  ok(true, "Receive a sourceopen event");
+
+  const videosb = ms.addSourceBuffer("video/mp4");
+  await fetchAndLoad(videosb, "bipbop/bipbop_video", ["init"], ".mp4");
+  await fetchAndLoad(videosb, "bipbop/bipbop_video", range(1, 14), ".m4s");
+  await wait(100);
+
+  const before = await getVideoTrackInfo(ms);
+  ok(before.numSamples > 0, "Samples are buffered before spilling");
+  ok(before.bufferSize > 0, "Buffer reports a positive resident size");
+  ok(before.ranges.length > 0, "Buffered ranges are present before spilling");
+
+  // `low-memory-ongoing` is deliberately ignored by the spill observer.
+  SpecialPowers.Services.obs.notifyObservers(
+    null,
+    "memory-pressure",
+    "low-memory-ongoing"
+  );
+  await wait(100);
+  let ongoing = await getVideoTrackInfo(ms);
+  is(
+    ongoing.bufferSize,
+    before.bufferSize,
+    "low-memory-ongoing must not spill samples"
+  );
+
+  // Heap-minimize memory pressure spills part of the buffered payload to the
+  // anonymous spill file and accounts only the reclaimed payload.
+  SpecialPowers.Services.obs.notifyObservers(
+    null,
+    "memory-pressure",
+    "heap-minimize"
+  );
+  const spilled = await waitForBufferSizeBelow(
+    ms,
+    before.bufferSize,
+    "heap-minimize"
+  );
+  ok(
+    spilled.bufferSize > 0 && spilled.bufferSize < before.bufferSize,
+    "Memory pressure reduces resident buffer size without underflow"
+  );
+  ok(spilled.numSamples > 0, "Spilling keeps sample metadata and frames");
+  ok(spilled.ranges.length > 0, "Spilling keeps buffered ranges intact");
+
+  // Restoring spilled samples must remain playable and seekable locally.
+  el.muted = true;
+  const rangeStart = spilled.ranges[0].start;
+  const rangeEnd = spilled.ranges[spilled.ranges.length - 1].end;
+  const seekTime = rangeStart + Math.min(0.5, (rangeEnd - rangeStart) / 2);
+  const seeked = once(el, "seeked");
+  el.currentTime = seekTime;
+  await seeked;
+  ok(!el.error, "Seeking after spilling does not fail");
+  ok(
+    Math.abs(el.currentTime - seekTime) < 0.1,
+    "Seek target within the buffered range is honored"
+  );
+  const playing = once(el, "playing");
+  await el.play();
+  await playing;
+  await wait(100);
+  ok(el.currentTime > 0, "Playback resumes after restoring spilled samples");
+  el.pause();
+
+  // Removing every frame after spilling must not underflow the buffer size.
+  const removed = once(videosb, "updateend");
+  videosb.remove(0, Infinity);
+  await removed;
+  const cleared = await getVideoTrackInfo(ms);
+  ok(cleared.bufferSize >= 0, "Buffer size stays non-negative after removal");
+  is(cleared.bufferSize, 0, "Removing all frames clears resident bytes");
+  is(cleared.numSamples, 0, "Removing all frames clears samples");
+  is(cleared.ranges.length, 0, "Removing all frames clears ranges");
+
+  // The SourceBuffer remains usable after the spill/remove cycle.
+  await fetchAndLoad(videosb, "bipbop/bipbop_video", range(1, 2), ".m4s");
+  const appended = await getVideoTrackInfo(ms);
+  ok(appended.numSamples > 0, "A new append works after the spill cycle");
+  ok(appended.bufferSize > 0, "The new append is accounted normally");
+
+  SimpleTest.finish();
+});
+
+</script>
+</pre>
+</body>
+</html>

@@ -20,12 +20,12 @@
 #include "mozilla/ProfilerLabels.h"
 #include "mozilla/ProfilerMarkers.h"
 #include "mozilla/StaticPrefs_media.h"
-#include "nsAppDirectoryServiceDefs.h"
-#include "nsDirectoryService.h"
-#include "nsDirectoryServiceDefs.h"
-#include "nsIFile.h"
+#include "mozilla/dom/ContentChild.h"
+#include "nsAnonymousTemporaryFile.h"
 #include "nsMimeTypes.h"
 #include "nsString.h"
+#include "nsThreadUtils.h"
+#include "nsXULAppAPI.h"
 #include "prio.h"
 
 extern mozilla::LogModule* GetMediaSourceLog();
@@ -144,28 +144,79 @@ TrackBuffersManager::TrackBuffersManager(MediaSourceDecoder* aParentDecoder,
                     Preferences::GetUint("media.mediasource.spill_cache_max_mb",
                                          512)) *
                 1024 * 1024;
-
-  nsCOMPtr<nsIFile> dir;
-  if (mSpillLimit &&
-      NS_SUCCEEDED(
-          NS_GetSpecialDirectory(NS_APP_USER_PROFILE_50_DIR,
-                                 getter_AddRefs(dir)))) {
-    dir->AppendNative("mse-spill"_ns);
-    nsresult rv = dir->Create(nsIFile::DIRECTORY_TYPE, 0700);
-    if (NS_SUCCEEDED(rv) || rv == NS_ERROR_FILE_ALREADY_EXISTS) {
-      dir->AppendNative("trackbuffer"_ns);
-      if (NS_SUCCEEDED(dir->CreateUnique(nsIFile::NORMAL_FILE_TYPE, 0600))) {
-        mSpillFile = dir.forget();
-      }
-    }
-  }
 }
 
 TrackBuffersManager::~TrackBuffersManager() {
   ShutdownDemuxers();
   CloseSpillFile();
-  if (mSpillFile) {
-    mSpillFile->Remove(false);
+}
+
+void TrackBuffersManager::RequestSpillFile() {
+  MOZ_ASSERT(NS_IsMainThread());
+  if (mSpillFileRequested || !mSpillLimit) {
+    return;
+  }
+  mSpillFileRequested = true;
+
+  RefPtr<TrackBuffersManager> self = this;
+  if (XRE_IsParentProcess()) {
+    NS_DispatchBackgroundTask(
+        NS_NewRunnableFunction("TrackBuffersManager::RequestSpillFile",
+                               [self]() {
+                                 PRFileDesc* fd = nullptr;
+                                 if (NS_SUCCEEDED(
+                                         NS_OpenAnonymousTemporaryFile(&fd))) {
+                                   self->InstallSpillFile(fd);
+                                 }
+                               }),
+        NS_DISPATCH_EVENT_MAY_BLOCK);
+    return;
+  }
+
+  if (dom::ContentChild* child = dom::ContentChild::GetSingleton()) {
+    child->AsyncOpenAnonymousTemporaryFile([self](PRFileDesc* aFD) {
+      if (aFD) {
+        self->InstallSpillFile(aFD);
+      }
+    });
+  }
+}
+
+void TrackBuffersManager::InstallSpillFile(PRFileDesc* aFD) {
+  if (!aFD) {
+    return;
+  }
+  RefPtr<TaskQueue> taskQueue = GetTaskQueueSafe();
+  if (!taskQueue) {
+    PR_Close(aFD);
+    return;
+  }
+  RefPtr<TrackBuffersManager> self = this;
+  nsresult rv = taskQueue->Dispatch(NS_NewRunnableFunction(
+      "TrackBuffersManager::SetSpillFileOnTaskQueue", [self, aFD]() {
+        self->SetSpillFileOnTaskQueue(aFD);
+      }));
+  if (NS_FAILED(rv)) {
+    PR_Close(aFD);
+  }
+}
+
+void TrackBuffersManager::SetSpillFileOnTaskQueue(PRFileDesc* aFD) {
+  mTaskQueueCapability->AssertOnCurrentThread();
+  if (mSpillFD) {
+    PR_Close(aFD);
+    return;
+  }
+  mSpillFD = aFD;
+
+  // A spill request may have arrived before the temporary file descriptor
+  // reached the task queue; replay the latest request now.
+  if (mPendingSpillBytes > 0 && mPendingSpillPlayback) {
+    const TimeUnit playback = *mPendingSpillPlayback;
+    const int64_t bytes = mPendingSpillBytes;
+    mPendingSpillPlayback.reset();
+    mPendingSpillBytes = 0;
+    DoSpillData(playback, bytes);
   }
 }
 
@@ -173,6 +224,7 @@ RefPtr<TrackBuffersManager::AppendPromise> TrackBuffersManager::AppendData(
     already_AddRefed<MediaByteBuffer> aData,
     const SourceBufferAttributes& aAttributes) {
   MOZ_ASSERT(NS_IsMainThread());
+  RequestSpillFile();
   RefPtr<MediaByteBuffer> data(aData);
   MSE_DEBUG("Appending %zu bytes", data->Length());
 
@@ -813,6 +865,7 @@ void TrackBuffersManager::DoEvictData(const TimeUnit& aPlaybackTime,
 void TrackBuffersManager::SpillData(const TimeUnit& aPlaybackTime,
                                     int64_t aTargetBytes) {
   MOZ_ASSERT(NS_IsMainThread());
+  RequestSpillFile();
   RefPtr<TaskQueue> taskQueue = GetTaskQueueSafe();
   if (!taskQueue || aTargetBytes <= 0 || mSpillLimit == 0) {
     return;
@@ -824,20 +877,7 @@ void TrackBuffersManager::SpillData(const TimeUnit& aPlaybackTime,
 
 bool TrackBuffersManager::EnsureSpillFile() {
   mTaskQueueCapability->AssertOnCurrentThread();
-  if (mSpillFD) {
-    return true;
-  }
-  if (!mSpillFile || !mSpillLimit) {
-    return false;
-  }
-  nsAutoString path;
-  if (NS_FAILED(mSpillFile->GetPath(path))) {
-    return false;
-  }
-  NS_ConvertUTF16toUTF8 pathUtf8(path);
-  mSpillFD = PR_Open(pathUtf8.get(), PR_RDWR | PR_CREATE_FILE | PR_TRUNCATE,
-                     0600);
-  return !!mSpillFD;
+  return mSpillFD && mSpillLimit;
 }
 
 void TrackBuffersManager::CloseSpillFile() {
@@ -897,8 +937,17 @@ bool TrackBuffersManager::LoadSpilledSample(MediaRawData* aSample) {
 void TrackBuffersManager::DoSpillData(const TimeUnit& aPlaybackTime,
                                       int64_t aTargetBytes) {
   mTaskQueueCapability->AssertOnCurrentThread();
-  if (aTargetBytes <= 0 || !EnsureSpillFile() ||
-      mSpillNextOffset >= mSpillLimit) {
+  if (aTargetBytes <= 0) {
+    return;
+  }
+  if (!EnsureSpillFile()) {
+    if (mSpillLimit && mSpillFileRequested) {
+      mPendingSpillPlayback = Some(aPlaybackTime);
+      mPendingSpillBytes = std::max(mPendingSpillBytes, aTargetBytes);
+    }
+    return;
+  }
+  if (mSpillNextOffset >= mSpillLimit) {
     return;
   }
 
@@ -908,37 +957,83 @@ void TrackBuffersManager::DoSpillData(const TimeUnit& aPlaybackTime,
     return;
   }
 
-  // Keep the samples immediately around the playback head in memory. Older and
-  // farther-future samples can be loaded back from the spill file on demand.
+  // Keep the samples immediately around the playback head in memory when we
+  // have a choice. Everything else can be loaded back from the spill file on
+  // demand; if the target cannot be met outside the window, spill the samples
+  // farthest from the playback head so memory pressure is still relieved for
+  // short clips.
   const TimeUnit keepStart =
       aPlaybackTime > TimeUnit::FromSeconds(30)
           ? aPlaybackTime - TimeUnit::FromSeconds(30)
           : TimeUnit();
   const TimeUnit keepEnd = aPlaybackTime + TimeUnit::FromSeconds(120);
 
-  int64_t spilled = 0;
+  struct SpillCandidate {
+    RefPtr<MediaRawData> mSample;
+    TrackData* mTrack;
+    int64_t mDistance;
+    bool mOutsideWindow;
+  };
+  nsTArray<SpillCandidate> candidates;
+
   for (TrackData* track : GetTracksList()) {
     if (track->mBuffers.IsEmpty()) {
       continue;
     }
     TrackBuffer& buffer = track->GetTrackBuffer();
     for (const RefPtr<MediaRawData>& sample : buffer) {
-      if (spilled >= target) {
-        break;
-      }
-      if (!sample->Data() || sample->IsSpilled() ||
-          (sample->GetEndTime() >= keepStart &&
-           sample->mTime <= keepEnd)) {
+      if (!sample->Data() || sample->IsSpilled()) {
         continue;
       }
-      const uint32_t sampleSize =
-          static_cast<uint32_t>(sample->ComputedSizeOfIncludingThis());
-      if (!SpillSample(sample)) {
-        break;
+      const TimeUnit sampleEnd = sample->GetEndTime();
+      int64_t distance = 0;
+      if (sampleEnd < aPlaybackTime) {
+        distance = (aPlaybackTime - sampleEnd).ToMicroseconds();
+      } else if (sample->mTime > aPlaybackTime) {
+        distance = (sample->mTime - aPlaybackTime).ToMicroseconds();
       }
-      track->mSizeBuffer -= sampleSize;
-      spilled += sampleSize;
+      candidates.AppendElement(SpillCandidate{
+          sample, track, distance,
+          sampleEnd < keepStart || sample->mTime > keepEnd});
     }
+  }
+
+  candidates.Sort([](const SpillCandidate& aLHS, const SpillCandidate& aRHS) {
+    if (aLHS.mOutsideWindow != aRHS.mOutsideWindow) {
+      return aLHS.mOutsideWindow;
+    }
+    return aLHS.mDistance > aRHS.mDistance;
+  });
+
+  int64_t spilled = 0;
+  AutoTArray<TrackData*, 2> touchedTracks;
+  for (const SpillCandidate& candidate : candidates) {
+    if (spilled >= target) {
+      break;
+    }
+    MediaRawData* sample = candidate.mSample;
+    const uint64_t before = sample->ComputedSizeOfIncludingThis();
+    if (!SpillSample(sample)) {
+      break;
+    }
+    const uint64_t after = sample->ComputedSizeOfIncludingThis();
+    const uint64_t reclaimed = before > after ? before - after : 0;
+    if (!reclaimed) {
+      continue;
+    }
+    if (MOZ_UNLIKELY(reclaimed > candidate.mTrack->mSizeBuffer)) {
+      MOZ_ASSERT_UNREACHABLE("Spilled more than the track buffer accounted for");
+      candidate.mTrack->mSizeBuffer = 0;
+    } else {
+      candidate.mTrack->mSizeBuffer -= static_cast<uint32_t>(reclaimed);
+    }
+    spilled += static_cast<int64_t>(reclaimed);
+    if (!touchedTracks.Contains(candidate.mTrack)) {
+      touchedTracks.AppendElement(candidate.mTrack);
+    }
+  }
+
+  for (TrackData* track : touchedTracks) {
     ResetEvictionIndex(*track);
   }
 
@@ -3354,22 +3449,12 @@ already_AddRefed<MediaRawData> TrackBuffersManager::GetSample(
     }
 
     const bool wasSpilled = sample->IsSpilled();
-    if (!LoadSpilledSample(const_cast<MediaRawData*>(sample))) {
+    RefPtr<MediaRawData> p = sample->Clone();
+    if (!p) {
       aResult = MediaResult(NS_ERROR_OUT_OF_MEMORY, __func__);
       return nullptr;
     }
-    if (wasSpilled) {
-      const uint32_t size =
-          static_cast<uint32_t>(sample->ComputedSizeOfIncludingThis());
-      trackData.mSizeBuffer += size;
-      mSizeSourceBuffer += size;
-      if (mSizeSourceBuffer >= EvictionThreshold()) {
-        mBufferFull = true;
-      }
-    }
-
-    RefPtr<MediaRawData> p = sample->Clone();
-    if (!p) {
+    if (wasSpilled && !LoadSpilledSample(p)) {
       aResult = MediaResult(NS_ERROR_OUT_OF_MEMORY, __func__);
       return nullptr;
     }
@@ -3407,22 +3492,13 @@ already_AddRefed<MediaRawData> TrackBuffersManager::GetSample(
   const RefPtr<MediaRawData>& sample =
       track[trackData.mNextGetSampleIndex.ref()];
   const bool wasSpilled = sample->IsSpilled();
-  if (!LoadSpilledSample(sample)) {
-    aResult = MediaResult(NS_ERROR_OUT_OF_MEMORY, __func__);
-    return nullptr;
-  }
-  if (wasSpilled) {
-    const uint32_t size =
-        static_cast<uint32_t>(sample->ComputedSizeOfIncludingThis());
-    trackData.mSizeBuffer += size;
-    mSizeSourceBuffer += size;
-    if (mSizeSourceBuffer >= EvictionThreshold()) {
-      mBufferFull = true;
-    }
-  }
   RefPtr<MediaRawData> p = sample->Clone();
   if (!p) {
     // OOM
+    aResult = MediaResult(NS_ERROR_OUT_OF_MEMORY, __func__);
+    return nullptr;
+  }
+  if (wasSpilled && !LoadSpilledSample(p)) {
     aResult = MediaResult(NS_ERROR_OUT_OF_MEMORY, __func__);
     return nullptr;
   }

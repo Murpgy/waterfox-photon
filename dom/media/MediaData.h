@@ -804,7 +804,9 @@ class MediaRawData final : public MediaData {
   // It's only used when the remote decoder reconstructs the media raw data.
   CryptoSample& GetWritableCrypto() { return mCryptoInternal; }
 
-  // Return a deep copy or nullptr if out of memory.
+  // Return a deep copy or nullptr if out of memory. For a spilled sample this
+  // copies only the spill metadata; the payload remains in the spill file
+  // until the caller loads it.
   already_AddRefed<MediaRawData> Clone() const;
   // Create a MediaRawDataWriter for this MediaRawData. The writer is not
   // thread-safe.

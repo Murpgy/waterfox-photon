@@ -26,6 +26,7 @@
 #include "nsIObserverService.h"
 #include "nsIRunnable.h"
 #include "nsThreadUtils.h"
+#include "nsWeakReference.h"
 
 struct JSContext;
 class JSObject;
@@ -51,7 +52,9 @@ using AppendState = SourceBufferAttributes::AppendState;
 
 namespace dom {
 
-class SourceBufferMemoryPressureObserver final : public nsIObserver {
+class SourceBufferMemoryPressureObserver final
+    : public nsIObserver,
+      public nsSupportsWeakReference {
  public:
   NS_DECL_ISUPPORTS
 
@@ -81,7 +84,8 @@ class SourceBufferMemoryPressureObserver final : public nsIObserver {
   SourceBuffer* mSourceBuffer;
 };
 
-NS_IMPL_ISUPPORTS(SourceBufferMemoryPressureObserver, nsIObserver)
+NS_IMPL_ISUPPORTS(SourceBufferMemoryPressureObserver, nsIObserver,
+                  nsISupportsWeakReference)
 
 void SourceBuffer::SetMode(SourceBufferAppendMode aMode, ErrorResult& aRv) {
   MOZ_ASSERT(NS_IsMainThread());
@@ -491,7 +495,11 @@ void SourceBuffer::OnMemoryPressure(const char16_t* aData) {
     return;
   }
   const int64_t size = mTrackBuffersManager->GetSize();
-  if (size < 32 * 1024 * 1024) {
+  const int64_t minSize =
+      static_cast<int64_t>(Preferences::GetUint(
+          "media.mediasource.memory_pressure_spill_min_kb", 32 * 1024)) *
+      1024;
+  if (size < minSize) {
     return;
   }
   mTrackBuffersManager->SpillData(
@@ -546,7 +554,10 @@ SourceBuffer::SourceBuffer(MediaSource* aMediaSource,
 
   if (nsCOMPtr<nsIObserverService> obs = services::GetObserverService()) {
     mMemoryPressureObserver = new SourceBufferMemoryPressureObserver(this);
-    obs->AddObserver(mMemoryPressureObserver, "memory-pressure", true);
+    if (NS_WARN_IF(NS_FAILED(
+            obs->AddObserver(mMemoryPressureObserver, "memory-pressure", true)))) {
+      mMemoryPressureObserver = nullptr;
+    }
   }
 
   MSE_DEBUG("Create mTrackBuffersManager=%p", mTrackBuffersManager.get());

@@ -64,6 +64,7 @@ UNIFIED_SOURCES += [
     "TestMediaInfo.cpp",
     "TestMediaMIMETypes.cpp",
     "TestMediaQueue.cpp",
+    "TestMediaRawData.cpp",
     "TestMediaSpan.cpp",
     "TestMediaUtils.cpp",
     "TestMP3Demuxer.cpp",

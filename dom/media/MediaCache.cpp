@@ -121,8 +121,6 @@ void MediaCacheFlusher::RegisterMediaCache(MediaCache* aMediaCache) {
                                    true);
       observerService->AddObserver(gMediaCacheFlusher,
                                    "cacheservice:empty-cache", true);
-      observerService->AddObserver(gMediaCacheFlusher, "memory-pressure",
-                                   true);
       observerService->AddObserver(
           gMediaCacheFlusher, "contentchild:network-link-type-changed", true);
       observerService->AddObserver(gMediaCacheFlusher,
@@ -522,8 +520,7 @@ MediaCacheFlusher::Observe(nsISupports* aSubject, char const* aTopic,
     }
     return NS_OK;
   }
-  if (strcmp(aTopic, "cacheservice:empty-cache") == 0 ||
-      strcmp(aTopic, "memory-pressure") == 0) {
+  if (strcmp(aTopic, "cacheservice:empty-cache") == 0) {
     for (MediaCache* mc : mMediaCaches) {
       mc->Flush();
     }

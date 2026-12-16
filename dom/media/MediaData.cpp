@@ -762,11 +762,19 @@ already_AddRefed<MediaRawData> MediaRawData::Clone() const {
   s->mTrackInfo = mTrackInfo;
   s->mEOS = mEOS;
   s->mOriginalPresentationWindow = mOriginalPresentationWindow;
-  if (!s->mBuffer.Append(mBuffer.Data(), mBuffer.Length())) {
-    return nullptr;
-  }
-  if (!s->mAlphaBuffer.Append(mAlphaBuffer.Data(), mAlphaBuffer.Length())) {
-    return nullptr;
+  if (IsSpilled()) {
+    // Spilled samples keep their payload on disk; copy the spill metadata so
+    // the caller can load it into the clone on demand.
+    s->mSpillOffset = mSpillOffset;
+    s->mSpillSize = mSpillSize;
+    s->mSpillAlphaSize = mSpillAlphaSize;
+  } else {
+    if (!s->mBuffer.Append(mBuffer.Data(), mBuffer.Length())) {
+      return nullptr;
+    }
+    if (!s->mAlphaBuffer.Append(mAlphaBuffer.Data(), mAlphaBuffer.Length())) {
+      return nullptr;
+    }
   }
   perfRecorder.Record();
   return s.forget();
