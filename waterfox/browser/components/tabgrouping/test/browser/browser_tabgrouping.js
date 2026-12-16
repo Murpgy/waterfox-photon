@@ -26,16 +26,16 @@ async function withTabGroup(callback) {
 }
 
 add_task(async function test_onWindowClosed_cancels_pending_grouping_timers() {
+  const { setTimeout: scheduleTimer, clearTimeout: cancelTimer } =
+    ChromeUtils.importESModule("resource://gre/modules/Timer.sys.mjs");
   const win = { docShell: { outerWindowID: 424242 } };
   const tabInWindow = { documentGlobal: win };
   const otherWin = { docShell: { outerWindowID: 424243 } };
   const otherTab = { documentGlobal: otherWin };
   const originalCancelShortcutActive = TabGrouping._cancelShortcutActive;
-  // The timer values are opaque handles; they are cancelled before firing.
-  // eslint-disable-next-line mozilla/no-arbitrary-setTimeout
-  const timerA = setTimeout(() => {}, 60000);
-  // eslint-disable-next-line mozilla/no-arbitrary-setTimeout
-  const timerB = setTimeout(() => {}, 60000);
+  // Use Timer.sys.mjs IDs so TabGrouping's timer cleanup sees real handles.
+  const timerA = scheduleTimer(() => {}, 60000);
+  const timerB = scheduleTimer(() => {}, 60000);
   TabGrouping._pendingTimers.set(tabInWindow, timerA);
   TabGrouping._pendingTimers.set(otherTab, timerB);
   TabGrouping._cancelShortcutActive = true;
@@ -51,7 +51,7 @@ add_task(async function test_onWindowClosed_cancels_pending_grouping_timers() {
     );
   } finally {
     TabGrouping._pendingTimers.delete(otherTab);
-    clearTimeout(timerB);
+    cancelTimer(timerB);
     TabGrouping._cancelShortcutActive = originalCancelShortcutActive;
   }
 });
